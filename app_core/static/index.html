@@ -148,6 +148,7 @@
           <span class="nav-subitem" data-settings-card="account-delete" role="button" tabindex="0">Konto löschen</span>
           <span class="nav-subitem" data-settings-card="tags" role="button" tabindex="0">Tags</span>
           <span class="nav-subitem" data-settings-card="journal-templates" role="button" tabindex="0">Journal-Vorlagen</span>
+          <span class="nav-subitem" data-settings-card="media" role="button" tabindex="0">Aufzeichnungen &amp; Dateien</span>
           <span class="nav-subitem" data-settings-card="onenote-import" role="button" tabindex="0">OneNote-Import</span>
         </div>
       </div>
@@ -507,6 +508,8 @@
         </div>
       </details>
     </div>
+
+    <div class="page-media" hidden></div>
 
     <div class="journal-editor-host day-journal page-journal"></div>
 
@@ -1094,6 +1097,26 @@
         </form>
         <div class="journal-tpl-editor-host" id="journal-tpl-editor"></div>
         <div class="journal-tpl-list" id="journal-tpl-list"></div>
+      </div>
+    </div>
+
+    <div class="card settings-card" data-settings-card="media">
+      <button type="button" class="settings-card-header">
+        <span class="card-title settings-card-title">Aufzeichnungen &amp; Dateien</span>
+        <span class="settings-card-toggle"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
+      </button>
+      <div class="settings-card-body">
+        <div class="account-hint">
+          Ordner mit deinen Session-Videos, Reports und Exporten. Die App liest sie nur – nichts wird verschoben, umbenannt oder verändert.
+          Zugeordnet wird automatisch über das Datum im Datei- oder Ordnernamen (z. B. „2026-09-22 …mkv“ oder Ordner „03.09.2024 …“),
+          „KW 9“ ergibt eine Wochenseite, ein Monatsname eine Monatsseite. Ein Ordner pro Zeile.
+        </div>
+        <textarea id="media-dirs-input" rows="3" placeholder="C:\Users\…\Videoanalysen + Livesession"></textarea>
+        <div class="onenote-actions">
+          <button type="button" class="btn btn-primary" id="media-dirs-save">Speichern und einlesen</button>
+          <span class="journal-status" id="media-status" role="status"></span>
+        </div>
+        <div class="media-unassigned" id="media-unassigned"></div>
       </div>
     </div>
 

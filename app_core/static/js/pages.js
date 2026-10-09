@@ -16,6 +16,7 @@ import { confirmDelete, promptDialog } from './dialogs.js';
 import { mountJournalEditor } from './journal.js';
 import { flushNotebookNote, mountNotebookEditor } from './notebooks.js';
 import { mountView, setActiveNav } from './overview.js';
+import { ICON_VIDEO_SMALL, renderMediaSection } from './media.js';
 import { populateDay } from './share.js';
 
 const P = {
@@ -406,7 +407,8 @@ function pageItem(type, ref, level, name, title, st, extra = {}) {
   if (extra.today) classes.push("is-today");
   if (extra.future) classes.push("is-future");
   if (!extra.hasEntry) classes.push("no-entry");
-  const news = (extra.news || []).map(n => `<span class="pi-news" title="${escapeHtml(n.title)}">${escapeHtml(n.label)}</span>`).join("");
+  const news = (extra.news || []).map(n => `<span class="pi-news" title="${escapeHtml(n.title)}">${escapeHtml(n.label)}</span>`).join("")
+    + (extra.media ? `<span class="pi-media" title="${extra.media} Aufzeichnung${extra.media === 1 ? "" : "en"}/Datei${extra.media === 1 ? "" : "en"}">${ICON_VIDEO_SMALL}</span>` : "");
   return `<button type="button" class="${classes.join(" ")}" data-type="${type}" data-ref="${escapeHtml(ref)}">
       <span class="pi-main">
         <span class="pi-name">${escapeHtml(name)}</span>
@@ -423,13 +425,14 @@ function renderDiaryList() {
   const d = P.monthData;
   const [y, m] = d.month.split("-").map(Number);
   head.innerHTML = `<span>${escapeHtml(monthLabel(y, m))}</span>${resultHtml(d.stats)}`;
-  let html = pageItem("month", d.month, 1, monthName(d.month), d.month_page.title || "Monatsziel", d.stats, { hasEntry: d.month_page.has_entry })
-    + pageItem("review", d.month, 2, "Review", d.review_page.title, null, { hasEntry: d.review_page.has_entry });
+  let html = pageItem("month", d.month, 1, monthName(d.month), d.month_page.title || "Monatsziel", d.stats, { hasEntry: d.month_page.has_entry, media: d.month_page.media })
+    + pageItem("review", d.month, 2, "Review", d.review_page.title, null, { hasEntry: d.review_page.has_entry, media: d.review_page.media });
   for (const w of d.weeks) {
-    html += pageItem("week", w.ref, 1, `KW ${w.iso_week}`, w.title, w.stats, { hasEntry: w.has_entry, today: w.is_current });
+    html += pageItem("week", w.ref, 1, `KW ${w.iso_week}`, w.title, w.stats, { hasEntry: w.has_entry, today: w.is_current, media: w.media });
     for (const day of w.days) {
       html += pageItem("day", day.date, 2, `${shortDate(day.date)} ${day.weekday}`, day.title || (day.stats.trades ? "" : (day.is_future ? "" : "")),
-        day.stats, { hasEntry: day.has_entry, today: day.is_today, future: day.is_future, news: day.news });
+        day.stats, { hasEntry: day.has_entry, today: day.is_today, future: day.is_future, news: day.news,
+          media: day.media ? day.media.videos + day.media.files : 0 });
     }
   }
   list.innerHTML = html;
@@ -569,6 +572,7 @@ async function renderDayPage(canvas, day) {
   const data = await populateDay(canvas, day, { journal: { defaultFor: "day", titleInput, onSaved: softRefreshList } });
   canvas.querySelector(".page-trades").hidden = !data.trades.length;
   wirePageDelete(canvas);
+  renderMediaSection(canvas.querySelector(".page-media"), "day", day);
 }
 
 function statTiles(st, extra = []) {
@@ -599,9 +603,11 @@ async function renderWeekPage(canvas, ref) {
           <span class="pdr-title">${escapeHtml(x.title || (x.stats.trades ? `${x.stats.trades} Trade${x.stats.trades === 1 ? "" : "s"}` : x.is_future ? "" : "Kein Trade"))}</span>
           ${resultHtml(x.stats)}
         </button>`).join("")}</div>
+      <div class="page-media" hidden></div>
       <div class="journal-editor-host page-journal"></div>
     </section>`;
   canvas.querySelectorAll(".page-day-row").forEach(el => { el.onclick = () => openPages({ type: "day", ref: el.dataset.day }); });
+  renderMediaSection(canvas.querySelector(".page-media"), "week", ref);
   await mountJournalEditor(canvas.querySelector(".page-journal"), ref, {
     entryType: "week", imageDay: isoDate(monday), defaultFor: "week",
     titleInput: canvas.querySelector(".page-title-input"), onSaved: softRefreshList,
@@ -625,9 +631,11 @@ async function renderMonthPage(canvas, type, ref) {
           <span class="pdr-title">${escapeHtml(w.title || `${shortDate(w.monday)} – ${shortDate(w.sunday)}`)}</span>
           ${resultHtml(w.stats)}
         </button>`).join("")}</div>
+      <div class="page-media" hidden></div>
       <div class="journal-editor-host page-journal"></div>
     </section>`;
   canvas.querySelectorAll(".page-day-row").forEach(el => { el.onclick = () => openPages({ type: "week", ref: el.dataset.week }); });
+  renderMediaSection(canvas.querySelector(".page-media"), type, ref);
   await mountJournalEditor(canvas.querySelector(".page-journal"), ref, {
     entryType: type, imageDay: `${ref}-01`, defaultFor: type,
     titleInput: canvas.querySelector(".page-title-input"), onSaved: softRefreshList,

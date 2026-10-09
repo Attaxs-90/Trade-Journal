@@ -14,6 +14,9 @@
 - Übersicht, Trades, Auswertungen, Kalender, Strategie, Konten & Sync,
   Export und Einstellungen bleiben unter „Werkzeuge“ erreichbar.
 - Strg+Bild auf/ab blättert durch die Seiten.
+- Aufzeichnungen & Dateien: Session-Videos, Reports und Exporte aus deinen
+  Ordnern erscheinen automatisch auf dem passenden Tag (bzw. KW/Monat), Videos
+  lassen sich direkt abspielen. Die Ordner werden nur gelesen.
 - Tagebuch: „+“ legt den nächsten Monat oder ein ganzes Jahr (12 Monate mit
   Monatsziel, Review, KWs und Tagen) an; Monate und Jahre lassen sich löschen
   (Journal-Einträge gehen mit, Trades bleiben). „Seite leeren“ je Seite.

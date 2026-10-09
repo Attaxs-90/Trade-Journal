@@ -470,6 +470,14 @@ MIGRATIONS: list[str] = [
          ('Monatsreview', '<h3>Positiv:</h3><p><br></p><h3>Negativ:</h3><p><br></p><h3>Verbesserungen:</h3><p><br></p><h3>Dies waren meine besten Setups:</h3><p><br></p>', -1, 'review')""",  # -> Version 48
     "CREATE INDEX IF NOT EXISTS idx_journal_source ON journal_entries(source_key)",   # -> Version 49
     "CREATE INDEX IF NOT EXISTS idx_notebook_source ON notebook_nodes(source_key)",   # -> Version 50
+    # Manuelle Zuordnung von Aufzeichnungen/Dateien aus den Nutzer-Ordnern
+    # (siehe app/media.py). entry_type 'none' = bewusst keiner Seite zugeordnet.
+    """CREATE TABLE IF NOT EXISTS media_links (
+        path TEXT PRIMARY KEY,
+        entry_type TEXT NOT NULL,
+        ref_key TEXT,
+        updated_at TEXT NOT NULL
+    )""",                                                                # -> Version 51
 ]
 
 
@@ -2469,6 +2477,28 @@ def bulk_add_news_history(events: list[dict]) -> int:
             rows,
         )
         return conn.total_changes - before
+
+
+# ---------- Zuordnung von Aufzeichnungen (app/media.py) ----------
+
+def media_links() -> dict[str, dict]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT path, entry_type, ref_key FROM media_links").fetchall()
+    return {r["path"]: dict(r) for r in rows}
+
+
+def set_media_link(path: str, entry_type: str | None, ref_key: str | None):
+    """entry_type None = manuelle Zuordnung entfernen (automatische gilt wieder)."""
+    with get_conn() as conn:
+        if entry_type is None:
+            conn.execute("DELETE FROM media_links WHERE path = ?", (path,))
+            return
+        conn.execute(
+            """INSERT INTO media_links (path, entry_type, ref_key, updated_at) VALUES (?, ?, ?, datetime('now'))
+               ON CONFLICT(path) DO UPDATE SET entry_type = excluded.entry_type,
+                 ref_key = excluded.ref_key, updated_at = excluded.updated_at""",
+            (path, entry_type, ref_key),
+        )
 
 
 # ---------- Generische Einstellungs-Ablage (siehe app_settings in SCHEMA) ----------

@@ -15,12 +15,12 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import backup, db, diary, earnings, news, onenote_import, weights
+from . import backup, db, diary, earnings, media, news, onenote_import, weights
 from .brokers import sync_account, ERRORS as BROKER_ERRORS, ALL_PLATFORMS, MANUAL_PLATFORMS
 from .config import IMAGES_DIR
 from .images import save_image, delete_image_files, thumb_name_for
@@ -335,6 +335,15 @@ class NotebookNodeUpdate(BaseModel):
     content_html: str | None = None
     plain_text: str | None = None
     color: str | None = None   # Abschnittsfarbe, "" entfernt sie
+
+
+class MediaDirsUpdate(BaseModel):
+    dirs: list[str]
+
+
+class MediaLinkUpdate(BaseModel):
+    entry_type: str | None = None   # day/week/month/review, "none" = keiner Seite, None = automatisch
+    ref_key: str | None = None
 
 
 class OneNoteImportRequest(BaseModel):
@@ -1100,6 +1109,67 @@ def api_diary_month(year: int, month: int, accounts: str | None = None, tags: st
         raise HTTPException(400, "Ungültiger Monat.")
     return diary.build_month(year, month, _parse_keys(accounts), _parse_keys(tags), tag_logic,
                              _parse_keys(strategies))
+
+
+@app.get("/api/media/settings")
+def api_media_settings():
+    return {"dirs": media.get_dirs()}
+
+
+@app.put("/api/media/settings")
+def api_media_settings_update(payload: MediaDirsUpdate):
+    try:
+        return {"dirs": media.set_dirs(payload.dirs)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/media")
+def api_media_list(entry_type: str | None = None, ref_key: str | None = None, unassigned: bool = False):
+    """Dateien einer Seite (entry_type + ref_key), alle unzugeordneten oder alle."""
+    if unassigned:
+        return {"files": [media.public(f) for f in media.files() if not f["target"]]}
+    if entry_type and ref_key:
+        return {"files": media.for_refs({(entry_type, ref_key)})}
+    return {"files": [media.public(f) for f in media.files()]}
+
+
+@app.post("/api/media/rescan")
+def api_media_rescan():
+    media.invalidate()
+    return {"count": len(media.files())}
+
+
+def _media_or_404(file_id: str) -> dict:
+    f = media.get(file_id)
+    if not f:
+        raise HTTPException(404, "Datei nicht gefunden.")
+    return f
+
+
+@app.get("/api/media/{file_id}/file")
+def api_media_file(file_id: str):
+    # Nur lesend ausgeliefert, mit Range-Unterstuetzung (Spulen im Video).
+    f = _media_or_404(file_id)
+    return FileResponse(f["path"], media_type=media.MIME.get(f["ext"], "application/octet-stream"),
+                        content_disposition_type="inline", filename=f["name"])
+
+
+@app.post("/api/media/{file_id}/open")
+def api_media_open(file_id: str, reveal: bool = False):
+    media.open_external(_media_or_404(file_id), reveal)
+    return {"ok": True}
+
+
+@app.put("/api/media/{file_id}/link")
+def api_media_link(file_id: str, payload: MediaLinkUpdate):
+    f = _media_or_404(file_id)
+    if payload.entry_type is None or payload.entry_type == "none":
+        db.set_media_link(f["path"], payload.entry_type, None)
+    else:
+        entry_type, ref_key = _check_journal_ref(payload.entry_type, payload.ref_key or "")
+        db.set_media_link(f["path"], entry_type, ref_key)
+    return {"file": media.public(media.get(file_id))}
 
 
 @app.get("/api/onenote/structure")

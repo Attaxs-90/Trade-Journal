@@ -6,6 +6,7 @@ import { renderEarningsTickerSettings } from './earnings-ticker.js';
 import { getTags, invalidateTagsCache, renderTagFilter } from './filters.js';
 import { JOURNAL_TOOLBAR, flushJournal, getJournalTemplates, initQuillFormats } from './journal.js';
 import { mountView, setActiveNav } from './overview.js';
+import { assignMedia } from './media.js';
 import { populateDay } from './share.js';
 
 /* ---------- Schriftart ---------- */
@@ -65,6 +66,50 @@ export async function openSettings() {
   await renderTagsSettings();
   await renderJournalTemplatesSettings();
   renderOneNoteImportSettings();
+  renderMediaSettings();
+}
+
+/* ---------- Aufzeichnungen & Dateien (Einstellungen) ---------- */
+
+async function renderMediaSettings() {
+  const input = document.getElementById("media-dirs-input");
+  const statusEl = document.getElementById("media-status");
+  const setStatus = (text, tone = "") => { statusEl.textContent = text; statusEl.className = "journal-status " + tone; };
+  const { dirs } = await api("/api/media/settings");
+  input.value = dirs.join("\n");
+
+  const renderUnassigned = async () => {
+    const host = document.getElementById("media-unassigned");
+    const [{ files }, all] = await Promise.all([api("/api/media?unassigned=true"), api("/api/media")]);
+    const assigned = all.files.length - files.length;
+    setStatus(all.files.length ? `${all.files.length} Dateien gefunden, ${assigned} zugeordnet.` : "", "saved");
+    host.innerHTML = files.length ? `<div class="journal-tpl-list-title">Ohne Zuordnung (${files.length})</div>` + files.map(f => `
+      <div class="media-unassigned-row" data-id="${f.id}">
+        <span title="${escapeHtml(f.folder)}">${escapeHtml(f.folder ? f.folder + "\\" : "")}<strong>${escapeHtml(f.name)}</strong></span>
+        <button type="button" class="btn btn-secondary btn-sm">Tag zuordnen …</button>
+      </div>`).join("") : "";
+    host.querySelectorAll(".media-unassigned-row").forEach(row => {
+      row.querySelector("button").onclick = async () => {
+        const f = files.find(x => x.id === row.dataset.id);
+        if (await assignMedia(f, "move")) renderUnassigned();
+      };
+    });
+  };
+
+  document.getElementById("media-dirs-save").onclick = async () => {
+    setStatus("Ordner werden eingelesen …", "pending");
+    try {
+      await api("/api/media/settings", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dirs: input.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) }),
+      });
+      await renderUnassigned();
+      document.dispatchEvent(new CustomEvent("pages:changed"));
+    } catch (e) {
+      setStatus(e.message, "error");
+    }
+  };
+  if (dirs.length) renderUnassigned();
 }
 
 /* ---------- OneNote-Import (Einstellungen) ----------

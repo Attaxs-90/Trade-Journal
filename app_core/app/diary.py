@@ -10,7 +10,7 @@ aus Trades mit hinterlegtem Risiko (r_complete sagt, ob das fuer alle galt)."""
 import json
 from datetime import date, timedelta
 
-from . import db
+from . import db, media
 
 WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
@@ -214,6 +214,8 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
 
     meta = db.journal_meta(str(start), str(end),
                            [("week", r) for r in week_refs] + [("month", month_ref), ("review", month_ref)])
+    media_days = media.day_counts(str(start), str(end))
+    media_refs = media.ref_counts([("week", r) for r in week_refs] + [("month", month_ref), ("review", month_ref)])
     news: dict[str, list[dict]] = {}
     for ev in db.list_news_history(str(start), str(end)):
         label = _news_label(ev)
@@ -245,6 +247,7 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
                 title=entry["title"] if entry else "", has_entry=bool(entry and entry["has_content"]),
                 rating=entry["rating"] if entry else None,
                 news=news.get(key, []), is_today=key == today, is_future=key > today,
+                media=media_days.get(key),
             ))
         _merge(month_stats, week_stats)
         w_entry = meta.get(("week", ref))
@@ -252,12 +255,14 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
             ref=ref, iso_year=iy, iso_week=iw, monday=str(monday), sunday=str(monday + timedelta(days=6)),
             stats=_final(week_stats), title=w_entry["title"] if w_entry else "",
             has_entry=bool(w_entry and w_entry["has_content"]), days=days,
+            media=media_refs.get(("week", ref), 0),
             is_current=str(monday) <= today <= str(monday + timedelta(days=6)),
         ))
 
     def page(kind):
         e = meta.get((kind, month_ref))
-        return dict(ref=month_ref, title=e["title"] if e else "", has_entry=bool(e and e["has_content"]))
+        return dict(ref=month_ref, title=e["title"] if e else "", has_entry=bool(e and e["has_content"]),
+                    media=media_refs.get((kind, month_ref), 0))
 
     return dict(
         month=month_ref, start=str(start), end=str(end), stats=_final(month_stats),
