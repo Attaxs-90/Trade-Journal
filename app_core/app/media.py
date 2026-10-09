@@ -23,7 +23,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-from . import db
+from . import db, transcribe
 
 MEDIA_DIRS_KEY = "media_dirs"
 SCAN_TTL_SECONDS = 30
@@ -150,14 +150,32 @@ def _file_id(path: str) -> str:
     return hashlib.sha1(path.lower().encode("utf-8")).hexdigest()[:16]
 
 
+def _own_transcript(path: str) -> bool:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.readline().startswith(transcribe.TRANSCRIPT_MARK)
+    except OSError:
+        return False
+
+
 def _scan_dirs(dirs: list[str]) -> list[dict]:
+    """Ein Durchlauf je Ordner. Ein Transkript (<Video>.txt mit unserer
+    Kopfzeile) wird nicht als eigene Datei gefuehrt, sondern am Video vermerkt
+    (transcript = Pfad) - neben dem Video oder am Ausweichort."""
     out = []
     for root in dirs:
         root_path = Path(root)
         for dirpath, _dirnames, filenames in os.walk(root):
+            names = set(filenames)
+            transcripts: set[str] = set()
+            for fn in filenames:
+                stem, ext = os.path.splitext(fn)
+                if ext.lower() in VIDEO_EXT and stem + ".txt" in names \
+                        and _own_transcript(os.path.join(dirpath, stem + ".txt")):
+                    transcripts.add(stem + ".txt")
             for fn in filenames:
                 ext = os.path.splitext(fn)[1].lower()
-                if ext in SKIP_EXT or fn.startswith("~$"):
+                if ext in SKIP_EXT or fn.startswith("~$") or fn in transcripts or fn.endswith(".part"):
                     continue
                 full = os.path.join(dirpath, fn)
                 try:
@@ -166,10 +184,19 @@ def _scan_dirs(dirs: list[str]) -> list[dict]:
                     continue
                 rel_parts = list(Path(full).relative_to(root_path).parts)
                 kind = "video" if ext in VIDEO_EXT else KINDS.get(ext, "other")
+                transcript = None
+                if kind == "video":
+                    stem = os.path.splitext(fn)[0]
+                    if stem + ".txt" in transcripts:
+                        transcript = os.path.join(dirpath, stem + ".txt")
+                    else:
+                        fb = transcribe.fallback_path(Path(full))
+                        transcript = str(fb) if fb.exists() and _own_transcript(str(fb)) else None
                 out.append(dict(
                     id=_file_id(full), path=full, root=root, name=fn,
                     folder=os.sep.join(rel_parts[:-1]), ext=ext, kind=kind,
                     size=st.st_size, mtime=int(st.st_mtime), auto=detect(rel_parts),
+                    transcript=transcript,
                 ))
     return out
 
@@ -202,8 +229,73 @@ def public(f: dict) -> dict:
     return dict(
         id=f["id"], name=f["name"], folder=f["folder"], ext=f["ext"], kind=f["kind"], size=f["size"],
         entry_type=f["target"][0] if f["target"] else None, ref_key=f["target"][1] if f["target"] else None,
-        manual=f["manual"],
+        manual=f["manual"], has_transcript=bool(f.get("transcript")),
     )
+
+
+RE_TS_LINE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]\s?(.*)$")
+
+
+def read_transcript(f: dict) -> list[dict]:
+    """Zeilen eines Transkripts als {t: Sekunden, text} (Kopfzeilen weg)."""
+    if not f.get("transcript"):
+        return []
+    lines = []
+    with open(f["transcript"], encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            m = RE_TS_LINE.match(raw.rstrip("\n"))
+            if m:
+                lines.append(dict(t=int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)), text=m.group(4)))
+    return lines
+
+
+# ---------- Transkripte im Hintergrund erstellen ----------
+# Ein einziger Arbeiter-Thread mit Warteschlange: whisper belegt die GPU, zwei
+# Laeufe gleichzeitig waeren nur langsamer. Ergebnis landet neben dem Video.
+_tjob_lock = threading.Lock()
+_tjob: dict = {"running": False, "queue": [], "current": None, "done": 0, "failed": 0, "error": None}
+
+
+def transcribe_status() -> dict:
+    with _tjob_lock:
+        return dict(running=_tjob["running"], queued=len(_tjob["queue"]), current=_tjob["current"],
+                    done=_tjob["done"], failed=_tjob["failed"], error=_tjob["error"],
+                    available=transcribe.available())
+
+
+def queue_transcripts(file_ids: list[str] | None = None) -> int:
+    """file_ids None = alle Videos ohne Transkript. Liefert die Zahl neu eingereihter."""
+    if not transcribe.available():
+        raise RuntimeError("Transkription nicht eingerichtet (ffmpeg/whisper.cpp fehlen).")
+    videos = [f for f in files() if f["kind"] == "video" and not f.get("transcript")
+              and (file_ids is None or f["id"] in file_ids)]
+    with _tjob_lock:
+        known = {p for p, _n in _tjob["queue"]} | ({_tjob["current_path"]} if _tjob.get("current_path") else set())
+        new = [(f["path"], f["name"]) for f in videos if f["path"] not in known]
+        _tjob["queue"].extend(new)
+        if not _tjob["running"] and _tjob["queue"]:
+            _tjob.update(running=True, done=0, failed=0, error=None)
+            threading.Thread(target=_tjob_worker, daemon=True, name="transcribe").start()
+    return len(new)
+
+
+def _tjob_worker():
+    while True:
+        with _tjob_lock:
+            if not _tjob["queue"]:
+                _tjob.update(running=False, current=None, current_path=None)
+                return
+            path, name = _tjob["queue"].pop(0)
+            _tjob.update(current=name, current_path=path)
+        try:
+            transcribe.transcribe(Path(path))
+            with _tjob_lock:
+                _tjob["done"] += 1
+        except Exception as e:  # weiter mit dem naechsten Video
+            with _tjob_lock:
+                _tjob["failed"] += 1
+                _tjob["error"] = f"{name}: {e}"
+        invalidate()
 
 
 def for_refs(refs: set[tuple[str, str]]) -> list[dict]:

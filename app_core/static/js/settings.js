@@ -6,7 +6,7 @@ import { renderEarningsTickerSettings } from './earnings-ticker.js';
 import { getTags, invalidateTagsCache, renderTagFilter } from './filters.js';
 import { JOURNAL_TOOLBAR, flushJournal, getJournalTemplates, initQuillFormats } from './journal.js';
 import { mountView, setActiveNav } from './overview.js';
-import { assignMedia } from './media.js';
+import { assignMedia, waitForTranscripts } from './media.js';
 import { populateDay } from './share.js';
 
 /* ---------- Schriftart ---------- */
@@ -95,6 +95,33 @@ async function renderMediaSettings() {
       };
     });
   };
+
+  const trBtn = document.getElementById("media-transcribe-missing");
+  const trStatus = document.getElementById("media-transcribe-status");
+  const showTr = (st) => {
+    trStatus.textContent = st.running
+      ? `Läuft: ${st.current || ""} · ${st.done} fertig, ${st.queued} in der Warteschlange`
+      : (st.done || st.failed ? `Fertig: ${st.done} Transkripte erstellt${st.failed ? `, ${st.failed} fehlgeschlagen (${st.error})` : ""}` : "");
+    trStatus.className = "journal-status " + (st.running ? "pending" : st.failed ? "error" : "saved");
+  };
+  trBtn.onclick = async () => {
+    trBtn.disabled = true;
+    try {
+      const st = await api("/api/media/transcribe-missing", { method: "POST" });
+      if (!st.queued && !st.running) { trStatus.textContent = "Alle Videos haben schon ein Transkript."; trStatus.className = "journal-status saved"; return; }
+      showTr(await waitForTranscripts(showTr));
+      document.dispatchEvent(new CustomEvent("pages:changed"));
+    } catch (e) {
+      trStatus.textContent = e.message;
+      trStatus.className = "journal-status error";
+    } finally {
+      trBtn.disabled = false;
+    }
+  };
+  api("/api/media/transcribe-status").then(st => {
+    if (!st.available) { trBtn.disabled = true; trStatus.textContent = "Whisper ist nicht eingerichtet."; return; }
+    if (st.running) { trBtn.disabled = true; waitForTranscripts(showTr).then(st2 => { showTr(st2); trBtn.disabled = false; }); }
+  });
 
   document.getElementById("media-dirs-save").onclick = async () => {
     setStatus("Ordner werden eingelesen …", "pending");

@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from app import db, media
+from app import db, media, transcribe
 
 from .helpers import temp_db
 
@@ -70,6 +70,31 @@ class ScanTest(unittest.TestCase):
     def test_unbekannter_ordner_wird_abgelehnt(self):
         with self.assertRaises(ValueError):
             media.set_dirs([os.path.join(self.root, "gibt-es-nicht")])
+
+
+class TranscriptLinkTest(unittest.TestCase):
+    def setUp(self):
+        temp_db()
+        self.root = tempfile.mkdtemp(prefix="tj_media_tr_")
+        d = os.path.join(self.root, "2026", "Oktober")
+        os.makedirs(d)
+        open(os.path.join(d, "2026-10-06 Trend.mkv"), "wb").close()
+        with open(os.path.join(d, "2026-10-06 Trend.txt"), "w", encoding="utf-8") as fh:
+            fh.write(f"{transcribe.TRANSCRIPT_MARK}\n# Video: x\n\n[00:00:02] Erster Satz\n[00:01:05] Stop-Loss nachziehen\n")
+        with open(os.path.join(d, "Notizen.txt"), "w", encoding="utf-8") as fh:
+            fh.write("eigene Notizen")
+        media.set_dirs([self.root])
+
+    def test_transkript_haengt_am_video(self):
+        files = media.for_refs({("day", "2026-10-06")})
+        self.assertEqual([f["name"] for f in files], ["2026-10-06 Trend.mkv"])
+        self.assertTrue(files[0]["has_transcript"])
+        self.assertIn("Notizen.txt", [f["name"] for f in media.files()])     # fremde .txt bleibt Datei
+
+    def test_zeilen_mit_sekunden(self):
+        video = next(f for f in media.files() if f["kind"] == "video")
+        self.assertEqual(media.read_transcript(video),
+                         [{"t": 2, "text": "Erster Satz"}, {"t": 65, "text": "Stop-Loss nachziehen"}])
 
 
 class ImageInTextTest(unittest.TestCase):

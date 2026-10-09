@@ -17,6 +17,10 @@
 - Aufzeichnungen & Dateien: Session-Videos, Reports und Exporte aus deinen
   Ordnern erscheinen automatisch auf dem passenden Tag (bzw. KW/Monat), Videos
   lassen sich direkt abspielen. Die Ordner werden nur gelesen.
+- Transkripte der Session-Videos (lokal mit Whisper auf der Grafikkarte):
+  Text unter dem Video, Klick auf eine Zeitmarke springt im Video dorthin,
+  Suche im Transkript, „Transkript erstellen“ je Video und „Fehlende
+  Transkripte erstellen“ in den Einstellungen.
 - Tagebuch: „+“ legt den nächsten Monat oder ein ganzes Jahr (12 Monate mit
   Monatsziel, Review, KWs und Tagen) an; Monate und Jahre lassen sich löschen
   (Journal-Einträge gehen mit, Trades bleiben). „Seite leeren“ je Seite.

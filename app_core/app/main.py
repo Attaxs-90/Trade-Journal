@@ -1177,6 +1177,33 @@ def api_media_file(file_id: str):
                         content_disposition_type="inline", filename=f["name"])
 
 
+@app.get("/api/media/transcribe-status")
+def api_media_transcribe_status():
+    return media.transcribe_status()
+
+
+@app.post("/api/media/transcribe-missing")
+def api_media_transcribe_missing():
+    try:
+        return {"queued": media.queue_transcripts(None), **media.transcribe_status()}
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/media/{file_id}/transcript")
+def api_media_transcript(file_id: str):
+    return {"lines": media.read_transcript(_media_or_404(file_id))}
+
+
+@app.post("/api/media/{file_id}/transcribe")
+def api_media_transcribe(file_id: str):
+    _media_or_404(file_id)
+    try:
+        return {"queued": media.queue_transcripts([file_id]), **media.transcribe_status()}
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/media/{file_id}/open")
 def api_media_open(file_id: str, reveal: bool = False):
     media.open_external(_media_or_404(file_id), reveal)

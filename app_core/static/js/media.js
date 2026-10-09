@@ -45,9 +45,13 @@ export async function renderMediaSection(host, entryType, refKey) {
           <span class="media-meta">${fmtSize(f.size)}</span>
           <button type="button" class="btn btn-secondary btn-sm media-play">Abspielen</button>
           <button type="button" class="btn btn-secondary btn-sm media-open" title="Im Standard-Videoplayer öffnen">Videoplayer</button>
+          ${f.has_transcript
+            ? `<button type="button" class="btn btn-secondary btn-sm media-transcript-btn" aria-expanded="false">Transkript</button>`
+            : `<button type="button" class="btn btn-secondary btn-sm media-transcribe-btn" title="Gesprochenen Text lokal mit Whisper erkennen">Transkript erstellen</button>`}
           <button type="button" class="nb-icon-btn media-more" title="Mehr" aria-label="Weitere Aktionen">⋯</button>
         </div>
         <div class="media-player" hidden></div>
+        <div class="media-transcript" hidden></div>
       </div>`).join("")}
     ${docs.length ? `<div class="media-docs">${docs.map(f => `
       <span class="media-doc" data-id="${f.id}" data-kind="${f.kind}">
@@ -61,16 +65,15 @@ export async function renderMediaSection(host, entryType, refKey) {
   host.querySelectorAll(".media-play").forEach(btn => {
     btn.onclick = () => {
       const box = btn.closest(".media-video");
-      const player = box.querySelector(".media-player");
-      if (!player.hidden) { player.hidden = true; player.innerHTML = ""; btn.textContent = "Abspielen"; return; }
-      player.hidden = false;
-      btn.textContent = "Schließen";
-      player.innerHTML = `<video controls preload="metadata" src="/api/media/${box.dataset.id}/file"></video>
-        <div class="media-player-hint" hidden>Dein Browser kann dieses Videoformat nicht abspielen – öffne es mit „Videoplayer“.</div>`;
-      const video = player.querySelector("video");
-      video.addEventListener("error", () => { player.querySelector(".media-player-hint").hidden = false; });
-      video.play().catch(() => {});
+      if (!box.querySelector(".media-player").hidden) closePlayer(box);
+      else openPlayer(box).play().catch(() => {});
     };
+  });
+  host.querySelectorAll(".media-transcript-btn").forEach(btn => {
+    btn.onclick = () => toggleTranscript(btn.closest(".media-video"), btn);
+  });
+  host.querySelectorAll(".media-transcribe-btn").forEach(btn => {
+    btn.onclick = () => startTranscript(btn, () => renderMediaSection(host, entryType, refKey));
   });
   host.querySelectorAll(".media-open").forEach(btn => {
     btn.onclick = () => api(`/api/media/${btn.closest(".media-video").dataset.id}/open`, { method: "POST" });
@@ -85,6 +88,110 @@ export async function renderMediaSection(host, entryType, refKey) {
   host.querySelectorAll(".media-more").forEach(btn => {
     btn.onclick = () => openMediaMenu(btn, byId.get(btn.closest("[data-id]").dataset.id), () => renderMediaSection(host, entryType, refKey));
   });
+}
+
+function openPlayer(box) {
+  const player = box.querySelector(".media-player");
+  const existing = player.querySelector("video");
+  if (existing) return existing;
+  player.hidden = false;
+  box.querySelector(".media-play").textContent = "Schließen";
+  player.innerHTML = `<video controls preload="metadata" src="/api/media/${box.dataset.id}/file"></video>
+    <div class="media-player-hint" hidden>Dein Browser kann dieses Videoformat nicht abspielen – öffne es mit „Videoplayer“.</div>`;
+  const video = player.querySelector("video");
+  video.addEventListener("error", () => { player.querySelector(".media-player-hint").hidden = false; });
+  // Aktuelle Stelle im Transkript mitlaufen lassen
+  video.addEventListener("timeupdate", () => markTranscriptLine(box, video.currentTime));
+  return video;
+}
+
+function closePlayer(box) {
+  const player = box.querySelector(".media-player");
+  player.hidden = true;
+  player.innerHTML = "";
+  box.querySelector(".media-play").textContent = "Abspielen";
+}
+
+function fmtTs(t) {
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : String(m)) + ":" + String(s).padStart(2, "0");
+}
+
+/* Transkript unter dem Video: Zeitmarke anklicken = im Video dorthin springen,
+   Suchfeld filtert die Zeilen. Geladen wird erst beim Aufklappen. */
+async function toggleTranscript(box, btn) {
+  const panel = box.querySelector(".media-transcript");
+  if (!panel.hidden) { panel.hidden = true; btn.setAttribute("aria-expanded", "false"); return; }
+  panel.hidden = false;
+  btn.setAttribute("aria-expanded", "true");
+  if (panel.dataset.loaded) return;
+  panel.innerHTML = `<div class="media-transcript-empty">Transkript wird geladen …</div>`;
+  const { lines } = await api(`/api/media/${box.dataset.id}/transcript`);
+  panel.dataset.loaded = "1";
+  panel.innerHTML = `
+    <div class="media-transcript-tools">
+      <input type="search" class="media-transcript-search" placeholder="Im Transkript suchen …" aria-label="Im Transkript suchen">
+      <span class="media-meta media-transcript-count">${lines.length} Abschnitte</span>
+    </div>
+    <div class="media-transcript-lines">${lines.length ? lines.map(l => `
+      <div class="media-tline" data-t="${l.t}">
+        <button type="button" class="media-ts" title="Im Video an diese Stelle springen">${fmtTs(l.t)}</button>
+        <span class="media-ttext">${escapeHtml(l.text)}</span>
+      </div>`).join("") : `<div class="media-transcript-empty">Keine Sprache erkannt.</div>`}</div>`;
+  panel.querySelectorAll(".media-ts").forEach(ts => {
+    ts.onclick = () => {
+      const video = openPlayer(box);
+      const t = Number(ts.closest(".media-tline").dataset.t);
+      const jump = () => { video.currentTime = t; video.play().catch(() => {}); };
+      if (video.readyState >= 1) jump(); else video.addEventListener("loadedmetadata", jump, { once: true });
+      box.querySelector(".media-player").scrollIntoView({ block: "nearest", behavior: "smooth" });
+    };
+  });
+  const search = panel.querySelector(".media-transcript-search");
+  const count = panel.querySelector(".media-transcript-count");
+  search.oninput = () => {
+    const q = search.value.trim().toLowerCase();
+    let shown = 0;
+    panel.querySelectorAll(".media-tline").forEach(row => {
+      const hit = !q || row.querySelector(".media-ttext").textContent.toLowerCase().includes(q);
+      row.hidden = !hit;
+      if (hit) shown++;
+    });
+    count.textContent = q ? `${shown} von ${lines.length} Abschnitten` : `${lines.length} Abschnitte`;
+  };
+}
+
+function markTranscriptLine(box, time) {
+  const rows = box.querySelectorAll(".media-tline");
+  if (!rows.length) return;
+  let current = null;
+  for (const row of rows) { if (Number(row.dataset.t) <= time) current = row; else break; }
+  rows.forEach(r => r.classList.toggle("is-current", r === current));
+}
+
+/* Ein Video transkribieren lassen und warten, bis es fertig ist. */
+async function startTranscript(btn, onDone) {
+  btn.disabled = true;
+  btn.textContent = "Wird erstellt …";
+  try {
+    await api(`/api/media/${btn.closest(".media-video").dataset.id}/transcribe`, { method: "POST" });
+  } catch (e) {
+    showAppError(e.message);
+    btn.disabled = false;
+    btn.textContent = "Transkript erstellen";
+    return;
+  }
+  await waitForTranscripts((st) => { btn.textContent = st.queued ? `Wartet (${st.queued} vor dir) …` : "Wird erstellt …"; });
+  onDone();
+}
+
+export async function waitForTranscripts(onProgress) {
+  for (;;) {
+    const st = await api("/api/media/transcribe-status");
+    if (onProgress) onProgress(st);
+    if (!st.running) return st;
+    await new Promise(r => setTimeout(r, 1500));
+  }
 }
 
 /* Kleines Menue je Datei: im Explorer zeigen, anderem Tag zuordnen, loesen. */
