@@ -1376,6 +1376,20 @@ def get_image(image_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def image_in_text(filename: str) -> bool:
+    """Steckt das Bild im Text eines Journal-Eintrags oder einer Notiz? Dann
+    darf es nicht ueber die Bildansicht geloescht werden - sonst bliebe im Text
+    ein Verweis ins Leere (passiert am 08.10.2026)."""
+    pattern = f"%{filename}%"
+    with get_conn() as conn:
+        row = conn.execute(
+            """SELECT 1 FROM journal_entries WHERE content_html LIKE ?
+               UNION ALL SELECT 1 FROM notebook_nodes WHERE content_html LIKE ? LIMIT 1""",
+            (pattern, pattern),
+        ).fetchone()
+    return row is not None
+
+
 def delete_image(image_id: int):
     with get_conn() as conn:
         conn.execute("DELETE FROM images WHERE id = ?", (image_id,))

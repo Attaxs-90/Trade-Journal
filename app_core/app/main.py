@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -113,6 +114,11 @@ def _startup_tasks():
     finally:
         STARTUP_STATE["running"] = False
         STARTUP_STATE["finished_at"] = datetime.now().isoformat(timespec="seconds")
+
+
+# Startzeit des Prozesses - run.py vergleicht sie mit dem Stand der .py-Dateien
+# und startet einen Server mit veraltetem Code neu (siehe /api/server-info).
+SERVER_STARTED_AT = time.time()
 
 
 @asynccontextmanager
@@ -938,6 +944,8 @@ def api_delete_image(image_id: int):
     image = db.get_image(image_id)
     if not image:
         raise HTTPException(404, "Bild nicht gefunden.")
+    if db.image_in_text(image["filename"]):
+        raise HTTPException(409, "Das Bild steckt im Journaltext – lösche es dort im Text.")
     db.delete_image(image_id)
     delete_image_files(image["filename"], image["thumb_filename"])
     return {"ok": True}
@@ -1109,6 +1117,20 @@ def api_diary_month(year: int, month: int, accounts: str | None = None, tags: st
         raise HTTPException(400, "Ungültiger Monat.")
     return diary.build_month(year, month, _parse_keys(accounts), _parse_keys(tags), tag_logic,
                              _parse_keys(strategies))
+
+
+@app.get("/api/server-info")
+def api_server_info():
+    return {"pid": os.getpid(), "started_at": SERVER_STARTED_AT}
+
+
+@app.post("/api/server-shutdown")
+def api_server_shutdown():
+    """Nur fuer run.py: ein neuer Start beendet so einen Server mit altem Code,
+    statt ihn stehen zu lassen. Kurz verzoegert, damit die Antwort noch rausgeht;
+    SQLite schreibt je Anfrage transaktional, ein harter Ausstieg verliert nichts."""
+    threading.Timer(0.5, lambda: os._exit(0)).start()
+    return {"ok": True}
 
 
 @app.get("/api/media/settings")

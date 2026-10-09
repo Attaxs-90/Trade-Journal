@@ -72,5 +72,15 @@ class ScanTest(unittest.TestCase):
             media.set_dirs([os.path.join(self.root, "gibt-es-nicht")])
 
 
+class ImageInTextTest(unittest.TestCase):
+    def setUp(self):
+        temp_db()
+
+    def test_bild_im_journal_wird_erkannt(self):
+        db.upsert_journal_entry("day", "2026-10-08", content_html='<p><img src="/media/2026-10-08_tag_x.webp"></p>', plain_text="")
+        self.assertTrue(db.image_in_text("2026-10-08_tag_x.webp"))
+        self.assertFalse(db.image_in_text("anderes.webp"))
+
+
 if __name__ == "__main__":
     unittest.main()

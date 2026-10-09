@@ -1,9 +1,13 @@
+import json
 import logging.handlers
 import socket
+import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import webbrowser
+from pathlib import Path
 
 import uvicorn
 
@@ -58,11 +62,69 @@ def _wait_and_open_browser():
     _open_browser()
 
 
+def _code_mtime() -> float:
+    """Neuester Stand des Server-Codes (nur .py - static/ liefert der Server
+    ohnehin bei jedem Laden frisch aus)."""
+    app_dir = Path(__file__).resolve().parent / "app"
+    return max(p.stat().st_mtime for p in app_dir.rglob("*.py"))
+
+
+def _running_server_is_current() -> bool:
+    try:
+        with urllib.request.urlopen(f"{URL}/api/server-info", timeout=3) as r:
+            info = json.load(r)
+    except Exception:
+        return False  # alter Server ohne diesen Endpunkt -> veraltet
+    return info.get("started_at", 0) >= _code_mtime()
+
+
+def _port_owner_pid() -> int | None:
+    out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace").stdout
+    for line in out.splitlines():
+        parts = line.split()
+        # Zustand ist lokalisiert ("LISTENING"/"ABHOEREN") - am Gegenueber 0.0.0.0:0 erkennbar
+        if len(parts) >= 5 and parts[1] == f"{HOST}:{PORT}" and parts[2] == "0.0.0.0:0":
+            return int(parts[-1])
+    return None
+
+
+def _stop_running_server():
+    """Beendet einen laufenden Server mit veraltetem Code: erst hoeflich ueber
+    den eigenen Endpunkt, sonst gezielt den Prozess auf dem Port - aber nur,
+    wenn es wirklich dieses run.py ist (nie pauschal python.exe)."""
+    try:
+        req = urllib.request.Request(f"{URL}/api/server-shutdown", method="POST")
+        urllib.request.urlopen(req, timeout=3).close()
+    except Exception:
+        pid = _port_owner_pid()
+        if pid:
+            cmd = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
+                capture_output=True, text=True, errors="replace",
+            ).stdout
+            if "run.py" in cmd:
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+    for _ in range(40):
+        if not _already_running():
+            return True
+        time.sleep(0.25)
+    return False
+
+
 if __name__ == "__main__":
     if _already_running():
-        print(f"Trade Journal laeuft bereits unter {URL} - oeffne Browser.")
-        _open_browser()
-        sys.exit(0)
+        if _running_server_is_current():
+            print(f"Trade Journal laeuft bereits unter {URL} - oeffne Browser.")
+            _open_browser()
+            sys.exit(0)
+        # Laeuft noch mit altem Code (z. B. Fenster vom letzten Start offen
+        # geblieben) - sonst saehe der Nutzer nach einem Update die neuen
+        # Funktionen nicht und bekaeme "Not Found" fuer neue Endpunkte.
+        print("Trade Journal laeuft noch mit altem Stand - starte neu ...")
+        if not _stop_running_server():
+            print(f"Der laufende Server liess sich nicht beenden. Bitte sein Fenster schliessen und neu starten.")
+            sys.exit(1)
 
     _setup_logging()
     threading.Thread(target=_wait_and_open_browser, daemon=True).start()
