@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+This file provides guidance to Codex when working with code in this repository.
 
 ## Dauerregeln
 
@@ -10,19 +10,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## Ordnerstruktur
 
-Der Hauptordner zeigt bewusst nur `start.bat` (plus Nutzerdaten). Der komplette Code liegt in `app_core/` und wird bei Updates ersetzt:
-
-```
-trade-journal/
-├── start.bat          <- duenner, kaum aenderbarer Einstiegspunkt
-├── data/, config.json <- Nutzerdaten, siehe unten
-├── github_token.txt   <- optional, nur falls das Release-Repo mal privat wird
-└── app_core/          <- kompletter Code, wird bei Updates ersetzt
-    ├── app/, static/, run.py, requirements.txt, VERSION, CHANGELOG.md
-    ├── ninjascript/       <- NinjaScript-AddOn fuer NinjaTrader-Auto-Sync, siehe unten
-    ├── update_check.ps1   <- Versionscheck beim Start, siehe "Release"
-    └── README.md, README_DEV.md, build_release.ps1, dev_reset.*, update.bat
-```
+Der Hauptordner zeigt bewusst nur `start.bat` (plus Nutzerdaten). Der komplette Code liegt in `app_core/` und wird bei Updates ersetzt (`ninjascript/` = NinjaTrader-AddOn, `update_check.ps1` = Versionscheck beim Start).
 
 `AGENTS.md` und `.git`/`.gitignore` bleiben bewusst am Projekt-Root (Codex und Git suchen dort danach).
 
@@ -36,7 +24,8 @@ python run.py     # startet auf 127.0.0.1:8420 und oeffnet den Browser
 
 - **Kein Auto-Reload:** nach Änderungen an `app_core/app/*.py` Server neu starten. `app_core/static/`-Änderungen brauchen nur einen Browser-Reload.
 - Hängt ein alter Prozess auf dem Port: `netstat -ano | findstr :8420`, dann gezielt `taskkill /F /PID <pid>`. Nicht `taskkill /IM python.exe` — das killt jeden Python-Prozess auf dem Rechner.
-- **Tests gibt es nicht.** Verifiziert wird gegen den laufenden Server, z. B. `curl -s "http://127.0.0.1:8420/api/days" | python -m json.tool`.
+- **Tests:** `cd app_core && python -m unittest discover -s tests -t .` — nur Standardbibliothek, laufen gegen eine Temp-Datenbank (`tests/helpers.temp_db()`), nie gegen `data/trades.db`. Endpunkte ruft `helpers.call()` direkt per ASGI auf (Starlettes `TestClient` braeuchte `httpx`). `tests/` gehoert nicht ins `update.zip`. Oberflaeche weiterhin gegen den laufenden Server pruefen, z. B. `curl -s "http://127.0.0.1:8420/api/days" | python -m json.tool`.
+- **Nur lokale Anfragen:** `LocalOnlyMiddleware` in `main.py` lehnt fremde `Host`-Header (DNS-Rebinding) und schreibende Anfragen fremder Seiten (`Origin`/`Sec-Fetch-Site`, CSRF) mit 403 ab. `curl` gegen schreibende Endpunkte braucht deshalb nichts Besonderes (kein Origin), ein Browser-Aufruf von einer anderen Seite schon.
 
 ## Code vs. Nutzerdaten
 
@@ -65,6 +54,14 @@ Trades tragen beides: `source` (Herkunft der Daten) und `account_id` (Zuordnung)
 
 **NinjaTrader-Auto-Sync** ist optional und laeuft anders als MT5, weil NinjaTrader kein Broker-Login per API kennt: die NinjaScript-AddOn `ninjascript/TradeJournalSync.cs` haengt bei jedem Fill eine Zeile im Executions-Export-Format an eine feste Datei an; `brokers/ninjatrader_adapter.py` liest sie mit dem bestehenden `parser.py` ein, gefiltert auf den in `broker_accounts.login` hinterlegten NinjaTrader-Kontonamen. Ohne hinterlegten `sync_path` bleibt ein NinjaTrader-Konto wie bisher rein manuell (CSV-Import). `MANUAL_PLATFORMS` in `brokers/__init__.py` steuert nur die Formularfelder (kein Login/Passwort/Server-Feld), nicht mehr ob automatisch gesynct wird — das entscheidet `sync_account()` pro Konto anhand `sync_path`.
 
+**Start-Sync laeuft im Hintergrund** (`_startup_tasks` in `main.py`): taegliches Backup, Konten-Sync, News-/Gewichtungs-/Earnings-Abgleich. Der Server nimmt sofort Anfragen an; `GET /api/startup-status` meldet den Fortschritt, `watchStartupSync()` (accounts.js) zeigt ihn in der Sidebar und laedt die Ansicht neu, wenn neue Trades kamen. Weil Start-Sync und „Jetzt synchronisieren“ dadurch gleichzeitig laufen koennen, serialisiert `_SYNC_LOCK` alle Syncs (das MetaTrader5-Paket ist nicht threadsicher).
+
+**MT5-Sync fasst ein offenes Terminal nicht an:** Laeuft `terminal64.exe` schon, haengt sich der Sync ohne Zugangsdaten an und synct nur, wenn dort genau dieses Konto offen ist — `initialize(login=...)` wuerde das Handelsterminal des Nutzers umschalten. Beendet werden nur Terminals, die der Sync selbst gestartet hat (PID-Vergleich vorher/nachher), nie per `taskkill /IM`. MT5-Trade-Schluessel enthalten den Login (`mt5:<login>:<position>:<ticket>`), weil Positions-IDs nur je Broker-Server eindeutig sind; `db._legacy_mt5_key()` erkennt alte Fingerprints in `deleted_trade_keys` weiterhin.
+
+**Datensicherung** (`app/backup.py`): einmal pro Kalendertag beim Start plus Knopf in den Einstellungen; `trades.db` per SQLite-Backup-API und `data/images` inkrementell, die letzten 14 Staende. Standardziel `data/backups/daily`, ein eigener Ordner steht in `app_settings.backup_dir` — dort werden die Broker-Passwoerter in der Kopie geleert (Cloud-Ordner). `trades_pre_update_*` in `data/backups` bleiben die separaten Migrations-Backups.
+
+**Prop-Firm-Limits** (`daily_loss_limit`, `max_loss_limit` in `broker_accounts`, in $): `stats.prop_limit_status()` rechnet nach FTMO-Muster auf Basis geschlossener Trades — Tagesverlust gegen heute, Gesamtverlust als Abstand unter das Startkapital (statisch, kein Trailing Drawdown).
+
 **Konto löschen archiviert nur** (`db.delete_account()` setzt `archived = 1`, kein `DELETE`): Trades behalten ihre `account_id` unveraendert, damit sie weiter ihrem (ehemaligen) Konto zuordenbar bleiben, statt ununterscheidbar im "csv"/"Nicht zugeordnet"-Sammeltopf zu verschwinden (fruehere Version nullte `account_id` beim Loeschen - siehe Nutzer-Feedback, das ging verloren). `list_accounts()` filtert archivierte Konten standardmaessig raus (Verwaltung, Sync, Neuanlage-Dropdowns sehen sie nicht mehr), `list_account_options()` nimmt sie bewusst *mit* auf und haengt `" (gelöscht)"` an den Namen an, damit Filter/Übersicht/Share-Karte sie weiter anzeigen und danach filtern können.
 
 **Geloeschte Trades bleiben geloescht:** `db.delete_trade()` merkt sich den (entry_order_id, exit_order_id)-Fingerprint in `deleted_trade_keys`, weil die geloeschte Zeile die UNIQUE-Bremse gegen erneutes Einfuegen mitgeloescht hat. „Jetzt synchronisieren" (`insert_trades(..., skip_deleted=True)`) ueberspringt diese Fingerprints, „Vollstaendig neu synchronisieren" (`full=True`) bewusst nicht — nur dort soll ein versehentlich geloeschter Trade wiederkommen koennen.
@@ -92,6 +89,7 @@ Eine Strategie bündelt Regeln (optional in Gruppen); ein Trade hat **höchstens
 - **Keine Zeile = unbeantwortet**, und fällt aus *jeder* Quote heraus, statt als „nicht befolgt" zu zählen — das ist zugleich der Weg für „Regel hier nicht anwendbar". `0 %` (fünfmal beantwortet, nie befolgt) ist deshalb etwas völlig anderes als „noch nicht bewertet"; beides muss in der Oberfläche unterscheidbar bleiben.
 - **Regel ändern gibt es zweimal:** `update_rule()` für Tippfehler und Umgruppieren, `replace_rule()` für inhaltlichen Ersatz. Letzteres archiviert die alte Regel, damit ihre bisherigen Bewertungen nicht rückwirkend etwas Falsches behaupten. Diese Trennung nicht „vereinfachen".
 - **Löschen ist zweigleisig:** `archived = 1` ist der Normalfall (Trades und Auswertung bleiben). Eine Gruppe zu löschen löst sie nur auf — ihre Regeln samt Bewertungen bleiben und rutschen auf „ohne Gruppe".
+- **Auswertungs-Dimension `rules`** („Regeln eingehalten (Trade)“) nutzt dieselbe Ableitung fuer alle Trades in einer Query (`db.trade_rule_compliance()`); `followed_plan` ist das Feld aus dem **Tages**-Journal — beide nicht zusammenlegen.
 - **„Plan befolgt" wird am Trade abgeleitet**, nicht eingegeben: Ja, wenn jede beantwortete Regel auf Ja steht; `None` bei fehlender Strategie oder wenn noch nichts beantwortet ist. „Keine Aussage" ist nicht „Plan gebrochen". Im **Tages**-Journal bleibt das Feld eine normale Eingabe.
 - **`is_default` ordnet nichts automatisch zu**, sondern ist nur eine Vorauswahl im Auswahlfeld; Import und Sync setzen niemals eine Strategie, sonst bekämen Bestandstrades still eine falsche.
 
@@ -113,19 +111,20 @@ Nicht „aufräumen“, ohne den Grund zu kennen — jede ist Ergebnis eines kon
 - **Layout ist in festen px gebaut** und skaliert ab 2200/3200 px Fensterbreite über CSS `zoom`. Neue Komponenten müssen dazu passen.
 - **Journal-Einträge** hängen an `entry_type` + `ref_key`, nicht an einer `day`-Spalte — damit Wochen-/Monatsreviews (`'2026-W35'`, `'2026-08'`) ohne Schema-Migration dazukommen können. `day_notes` ist der abgelöste Vorgänger und bleibt nur stehen, weil Migrationen append-only sind und auf sie verweisen — nicht mehr benutzen.
 - **Ein einziger Journal-Editor** (`mountJournalEditor()`) wird an zwei Stellen eingehängt (Journal-Seite, Karte im Tagesview). `activeJournal` hält ihn fest, damit `mountView()`, `closeModal()` und `beforeunload` noch ungespeicherten Text rausschreiben können. `host.dataset.journalRef` verhindert, dass `populateDay()` (läuft nach jedem Bild-Upload erneut) ihn samt Eingaben neu aufbaut.
+- **Raster-Layout (`board.js`):** feste Zeilenhöhe, kein automatisches Nachrutschen – Details in `app_core/static/AGENTS.md`.
 - **Spalten-Auswahl der Übersicht speichert die _ausgeblendeten_ Spalten** (`overviewHiddenColumns`), nicht die sichtbaren — sonst bliebe jede neu hinzugefügte Spalte für Bestandsnutzer unsichtbar.
-- **News-Verlauf für die Monatsübersicht** (`marked_news`-Tabelle, Name historisch) wird nicht live vom ForexFactory-Feed befüllt (der deckt nur die aktuelle/nächste Woche ab), sondern per `news.scrape_month()` monatlich je Monat aus der öffentlichen Kalenderseite gescrapt (eingebettetes JSON `window.calendarComponentStates`, kein offizielles API) und dauerhaft gespeichert — nur High-Impact und Feiertage. Läuft automatisch einmal pro Kalendermonat beim App-Start (`_maybe_scrape_news_history`, Fenster ab `NEWS_HISTORY_START_YEAR/MONTH` bis zwölf Monate voraus, wandert mit jedem Monat weiter), der Button in der Monatsübersicht ist nur der manuelle Sofort-Anstoß. `app_core/app/news_history_seed.json` ist ein mitgelieferter Exportstand dieser Tabelle (`_seed_news_history_from_bundle`, läuft vor dem Scrape bei jedem Start) — damit ein frischer Nutzer die Termine sofort und offline hat und die Daten auch erhalten bleiben, falls ForexFactory die Seite irgendwann so ändert, dass der Scraper nicht mehr funktioniert. Diese Seed-Datei ist ein manueller Snapshot, kein automatischer Export — bei Bedarf erneut aus `data/trades.db` (Tabelle `marked_news`) exportieren und im Repo aktualisieren.
+- **News-Verlauf** (`marked_news`, monatlicher Scrape + Seed-Datei) – Details in `app_core/app/AGENTS.md`.
 
 
 `app_core/static/vendor/` enthält Quill (Editor) als lokale Kopie: die App muss ohne Netz laufen, ein CDN kommt nicht in Frage. Kein Build-Step, die Dateien werden direkt eingebunden und mitcommittet.
 
 ## Frontend: native ES-Module
 
-`static/js/` enthält das Frontend als native ES-Module — weiterhin **ohne Build-Schritt**, der Browser lädt `js/main.js` (`<script type="module">`) und von dort die übrigen Module. Vorher lag alles in einer einzelnen `app.js` mit über 5.000 Zeilen.
+`static/js/` enthält das Frontend als native ES-Module — weiterhin **ohne Build-Schritt**, der Browser lädt `js/main.js` (`<script type="module">`) und von dort die übrigen Module.
 
 - **`core.js` importiert nichts** und muss das bleiben. Es hält den globalen `state`, `api()`, die Formatierer und die Filter-Querystrings. Die übrigen Module bilden untereinander frei Zyklen — für Funktionen unkritisch (Deklarationen werden gehoistet, Bindings sind live), für `const`/`let` **nicht**: ein Wert, den ein anderes Modul schon beim Laden auswertet, landet im Zyklus in der Temporal Dead Zone. Deshalb liegen `JOURNAL_FONTS`/`JOURNAL_SIZES` in `core.js`, nicht in `journal.js` — `notebooks.js` baut daraus zur Ladezeit seine Quill-Toolbar. Neue modulübergreifende Konstanten gehören nach `core.js`.
 - **Importierte `let`-Bindings sind im importierenden Modul schreibgeschützt.** Für die vier Variablen, die von außen gesetzt werden, gibt es deshalb Setter im Heimatmodul: `clearActiveJournal()`, `clearActiveNotebookNote()`, `clearNbDrag()`, `setModalOnClose()`. Keine dieser Variablen direkt aus einem anderen Modul zuweisen.
-- **`main.js` enthält nur die reihenfolgekritische Startsequenz.** Die Module registrieren ihre eigenen Event-Listener beim Laden; der gespeicherte Filter- und Ansichtszustand muss aber stehen, bevor `openOverview()` rendert. Dort hängen auch die globalen Fehler-Handler.
+- **`main.js` enthält nur die reihenfolgekritische Startsequenz.** Die Module registrieren ihre eigenen Event-Listener beim Laden; der gespeicherte Filter- und Ansichtszustand muss aber stehen, bevor `openStartPage()` (pages.js) die erste Seite rendert. Dort hängen auch die globalen Fehler-Handler.
 
 ### Helfer in core.js, die es schon gibt
 
@@ -138,4 +137,4 @@ Vor einer neuen Umsetzung hier nachsehen (siehe erste Dauerregel):
 
 ## Release
 
-`VERSION` hochzählen, `CHANGELOG.md` ergänzen, `app_core/build_release.ps1` baut `update.zip`. Verteilung läuft über ein öffentliches GitHub-Release (`gh release create`, Repo `Attaxs-90/Trade-Journal` — bewusst öffentlich, damit Beta-Tester ohne eigenen GitHub-Account Code ansehen und Updates beziehen können) — `app_core/update_check.ps1` prüft das beim Start automatisch und fragt vor dem Einspielen nach. `update.bat`/`update_check.ps1` spiegeln dabei `app/` und `static/` per `robocopy /MIR` (nicht nur `/E`), damit im neuen Release entfernte Dateien wirklich verschwinden statt liegen zu bleiben; die losen Root-Dateien (`update.bat` selbst, `dev_reset.*`, `build_release.ps1`) werden nur kopiert, nie gespiegelt. Exakter Ablauf inkl. Skript-Reihenfolge und einmaliger GitHub-Einrichtung steht in `app_core/README_DEV.md`; Update-Anleitung für Nutzer steht in `app_core/README.md`.
+Ablauf steht im Skill `release` (`.agents/skills/release/SKILL.md`). Das Repo `Attaxs-90/Trade-Journal` ist **öffentlich** – vor jedem Push prüfen, dass keine Nutzerdaten (`data/`, `config.json`, `github_token.txt`) dabei sind.

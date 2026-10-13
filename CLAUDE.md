@@ -10,19 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Ordnerstruktur
 
-Der Hauptordner zeigt bewusst nur `start.bat` (plus Nutzerdaten). Der komplette Code liegt in `app_core/` und wird bei Updates ersetzt:
-
-```
-trade-journal/
-├── start.bat          <- duenner, kaum aenderbarer Einstiegspunkt
-├── data/, config.json <- Nutzerdaten, siehe unten
-├── github_token.txt   <- optional, nur falls das Release-Repo mal privat wird
-└── app_core/          <- kompletter Code, wird bei Updates ersetzt
-    ├── app/, static/, run.py, requirements.txt, VERSION, CHANGELOG.md
-    ├── ninjascript/       <- NinjaScript-AddOn fuer NinjaTrader-Auto-Sync, siehe unten
-    ├── update_check.ps1   <- Versionscheck beim Start, siehe "Release"
-    └── README.md, README_DEV.md, build_release.ps1, dev_reset.*, update.bat
-```
+Der Hauptordner zeigt bewusst nur `start.bat` (plus Nutzerdaten). Der komplette Code liegt in `app_core/` und wird bei Updates ersetzt (`ninjascript/` = NinjaTrader-AddOn, `update_check.ps1` = Versionscheck beim Start).
 
 `CLAUDE.md` und `.git`/`.gitignore` bleiben bewusst am Projekt-Root (Claude Code und Git suchen dort danach).
 
@@ -123,20 +111,20 @@ Nicht „aufräumen“, ohne den Grund zu kennen — jede ist Ergebnis eines kon
 - **Layout ist in festen px gebaut** und skaliert ab 2200/3200 px Fensterbreite über CSS `zoom`. Neue Komponenten müssen dazu passen.
 - **Journal-Einträge** hängen an `entry_type` + `ref_key`, nicht an einer `day`-Spalte — damit Wochen-/Monatsreviews (`'2026-W35'`, `'2026-08'`) ohne Schema-Migration dazukommen können. `day_notes` ist der abgelöste Vorgänger und bleibt nur stehen, weil Migrationen append-only sind und auf sie verweisen — nicht mehr benutzen.
 - **Ein einziger Journal-Editor** (`mountJournalEditor()`) wird an zwei Stellen eingehängt (Journal-Seite, Karte im Tagesview). `activeJournal` hält ihn fest, damit `mountView()`, `closeModal()` und `beforeunload` noch ungespeicherten Text rausschreiben können. `host.dataset.journalRef` verhindert, dass `populateDay()` (läuft nach jedem Bild-Upload erneut) ihn samt Eingaben neu aufbaut.
-- **Raster-Layout (`board.js`):** Übersicht, Monat, Konten & Sync, Export und Einstellungen liegen in einem 24-Spalten-Raster (Lücke 12 px) mit **fester Zeilenhöhe** (`ROW` = 20 px, muss zu `grid-auto-rows`/`padding-bottom` in `.board`/`.board-block` passen). Jeder Block hat eine absolute Position `{x, y, w, h}` und bleibt, wo er losgelassen wird — **kein** automatisches Nachrutschen; nur Kollisionen schieben den Überdeckten nach unten, die Vorschau rechnet dabei immer vom Stand bei Ziehbeginn (nichts „wandert“ mit). `h = null` = Höhe folgt dem Inhalt. Vorgängerversion mit Auto-Zeilen und Bruch-Zeilennummern war genau deshalb unbrauchbar (Blöcke sprangen) — nicht wieder einführen. `BOARD_VIEWS` mappt Template → Key/Standardbreiten, `mountView()` hängt es ein; Blöcke sind die direkten Kinder von `.board`, Key aus `data-block`/`data-settings-card`/`id`, sonst Position (`b0` …) — Template-Reihenfolge also nicht ändern. Layout in `localStorage` (`boardLayout3:<key>`), bedienbar nur im Layout-Modus (ganzer Block ziehen, Kanten = Größe, Pfeiltasten/Umschalt+Pfeile, WCAG 2.5.7). Übersichts-Kacheln sind einzelne Blöcke (`data-w="2" data-h="8"`). Nicht umgestellt: Auswertungen (eigenes Widget-System), Journal/Strategie, To-Do, Trades.
+- **Raster-Layout (`board.js`):** feste Zeilenhöhe, kein automatisches Nachrutschen – Details in `app_core/static/CLAUDE.md`.
 - **Spalten-Auswahl der Übersicht speichert die _ausgeblendeten_ Spalten** (`overviewHiddenColumns`), nicht die sichtbaren — sonst bliebe jede neu hinzugefügte Spalte für Bestandsnutzer unsichtbar.
-- **News-Verlauf für die Monatsübersicht** (`marked_news`-Tabelle, Name historisch) wird nicht live vom ForexFactory-Feed befüllt (der deckt nur die aktuelle/nächste Woche ab), sondern per `news.scrape_month()` monatlich je Monat aus der öffentlichen Kalenderseite gescrapt (eingebettetes JSON `window.calendarComponentStates`, kein offizielles API) und dauerhaft gespeichert — nur High-Impact und Feiertage. Läuft automatisch einmal pro Kalendermonat beim App-Start (`_maybe_scrape_news_history`, Fenster ab `NEWS_HISTORY_START_YEAR/MONTH` bis zwölf Monate voraus, wandert mit jedem Monat weiter), der Button in der Monatsübersicht ist nur der manuelle Sofort-Anstoß. `app_core/app/news_history_seed.json` ist ein mitgelieferter Exportstand dieser Tabelle (`_seed_news_history_from_bundle`, läuft vor dem Scrape bei jedem Start) — damit ein frischer Nutzer die Termine sofort und offline hat und die Daten auch erhalten bleiben, falls ForexFactory die Seite irgendwann so ändert, dass der Scraper nicht mehr funktioniert. Diese Seed-Datei ist ein manueller Snapshot, kein automatischer Export — bei Bedarf erneut aus `data/trades.db` (Tabelle `marked_news`) exportieren und im Repo aktualisieren.
+- **News-Verlauf** (`marked_news`, monatlicher Scrape + Seed-Datei) – Details in `app_core/app/CLAUDE.md`.
 
 
 `app_core/static/vendor/` enthält Quill (Editor) als lokale Kopie: die App muss ohne Netz laufen, ein CDN kommt nicht in Frage. Kein Build-Step, die Dateien werden direkt eingebunden und mitcommittet.
 
 ## Frontend: native ES-Module
 
-`static/js/` enthält das Frontend als native ES-Module — weiterhin **ohne Build-Schritt**, der Browser lädt `js/main.js` (`<script type="module">`) und von dort die übrigen Module. Vorher lag alles in einer einzelnen `app.js` mit über 5.000 Zeilen.
+`static/js/` enthält das Frontend als native ES-Module — weiterhin **ohne Build-Schritt**, der Browser lädt `js/main.js` (`<script type="module">`) und von dort die übrigen Module.
 
 - **`core.js` importiert nichts** und muss das bleiben. Es hält den globalen `state`, `api()`, die Formatierer und die Filter-Querystrings. Die übrigen Module bilden untereinander frei Zyklen — für Funktionen unkritisch (Deklarationen werden gehoistet, Bindings sind live), für `const`/`let` **nicht**: ein Wert, den ein anderes Modul schon beim Laden auswertet, landet im Zyklus in der Temporal Dead Zone. Deshalb liegen `JOURNAL_FONTS`/`JOURNAL_SIZES` in `core.js`, nicht in `journal.js` — `notebooks.js` baut daraus zur Ladezeit seine Quill-Toolbar. Neue modulübergreifende Konstanten gehören nach `core.js`.
 - **Importierte `let`-Bindings sind im importierenden Modul schreibgeschützt.** Für die vier Variablen, die von außen gesetzt werden, gibt es deshalb Setter im Heimatmodul: `clearActiveJournal()`, `clearActiveNotebookNote()`, `clearNbDrag()`, `setModalOnClose()`. Keine dieser Variablen direkt aus einem anderen Modul zuweisen.
-- **`main.js` enthält nur die reihenfolgekritische Startsequenz.** Die Module registrieren ihre eigenen Event-Listener beim Laden; der gespeicherte Filter- und Ansichtszustand muss aber stehen, bevor `openOverview()` rendert. Dort hängen auch die globalen Fehler-Handler.
+- **`main.js` enthält nur die reihenfolgekritische Startsequenz.** Die Module registrieren ihre eigenen Event-Listener beim Laden; der gespeicherte Filter- und Ansichtszustand muss aber stehen, bevor `openStartPage()` (pages.js) die erste Seite rendert. Dort hängen auch die globalen Fehler-Handler.
 
 ### Helfer in core.js, die es schon gibt
 
@@ -149,4 +137,4 @@ Vor einer neuen Umsetzung hier nachsehen (siehe erste Dauerregel):
 
 ## Release
 
-`VERSION` hochzählen, `CHANGELOG.md` ergänzen, `app_core/build_release.ps1` baut `update.zip`. Verteilung läuft über ein öffentliches GitHub-Release (`gh release create`, Repo `Attaxs-90/Trade-Journal` — bewusst öffentlich, damit Beta-Tester ohne eigenen GitHub-Account Code ansehen und Updates beziehen können) — `app_core/update_check.ps1` prüft das beim Start automatisch und fragt vor dem Einspielen nach. `update.bat`/`update_check.ps1` spiegeln dabei `app/` und `static/` per `robocopy /MIR` (nicht nur `/E`), damit im neuen Release entfernte Dateien wirklich verschwinden statt liegen zu bleiben; die losen Root-Dateien (`update.bat` selbst, `dev_reset.*`, `build_release.ps1`) werden nur kopiert, nie gespiegelt. Exakter Ablauf inkl. Skript-Reihenfolge und einmaliger GitHub-Einrichtung steht in `app_core/README_DEV.md`; Update-Anleitung für Nutzer steht in `app_core/README.md`.
+Ablauf steht im Skill `release` (`.claude/skills/release/SKILL.md`). Das Repo `Attaxs-90/Trade-Journal` ist **öffentlich** – vor jedem Push prüfen, dass keine Nutzerdaten (`data/`, `config.json`, `github_token.txt`) dabei sind.
