@@ -257,16 +257,18 @@ _tjob: dict = {"running": False, "queue": [], "current": None, "done": 0, "faile
 
 
 def transcribe_status() -> dict:
+    missing = transcribe.missing()
     with _tjob_lock:
         return dict(running=_tjob["running"], queued=len(_tjob["queue"]), current=_tjob["current"],
                     done=_tjob["done"], failed=_tjob["failed"], error=_tjob["error"],
-                    available=transcribe.available())
+                    available=not missing, missing=missing)
 
 
 def queue_transcripts(file_ids: list[str] | None = None) -> int:
     """file_ids None = alle Videos ohne Transkript. Liefert die Zahl neu eingereihter."""
-    if not transcribe.available():
-        raise RuntimeError("Transkription nicht eingerichtet (ffmpeg/whisper.cpp fehlen).")
+    missing = transcribe.missing()
+    if missing:
+        raise RuntimeError("Transkription nicht eingerichtet, es fehlt: " + "; ".join(missing))
     videos = [f for f in files() if f["kind"] == "video" and not f.get("transcript")
               and (file_ids is None or f["id"] in file_ids)]
     with _tjob_lock:

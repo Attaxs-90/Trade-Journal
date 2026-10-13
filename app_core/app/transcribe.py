@@ -56,12 +56,25 @@ def _ffmpeg() -> str:
     raise RuntimeError("ffmpeg nicht gefunden.")
 
 
-def available() -> bool:
+def missing() -> list[str]:
+    """Was zur Transkription fehlt - leer = eingerichtet. Wird bei jedem Aufruf
+    neu geprueft, damit die Meldung den konkreten Teil samt Pfad nennt statt
+    pauschal "ffmpeg/whisper.cpp fehlen"."""
+    out = []
     try:
         _ffmpeg()
     except RuntimeError:
-        return False
-    return WHISPER_CLI.exists() and MODEL.exists()
+        out.append("ffmpeg")
+    for label, path in (("whisper-cli", WHISPER_CLI), ("Whisper-Modell", MODEL)):
+        try:
+            path.stat()
+        except OSError as e:
+            out.append(f"{label} ({path}: {e.strerror or e})")
+    return out
+
+
+def available() -> bool:
+    return not missing()
 
 
 # Ausweichort, wenn Windows das Schreiben neben dem Video verbietet
