@@ -594,7 +594,9 @@ def insert_trades(trades: list[dict], source: str = "import", account_id: int | 
     in der DB noch fehlt (z. B. Trades von vor Einfuehrung des jeweiligen Felds),
     wird sie per UPDATE nachgetragen - so heilt ein erneuter Sync/Import
     fehlende Lots/Kontrakte oder Risiko, ohne bestehende Zeilen zu duplizieren
-    oder sonst zu veraendern.
+    oder sonst zu veraendern. Liefern die Daten mehr Kontrakte als gespeichert,
+    werden Volumen und Betraege korrigiert (verlorene Teilstuecke, siehe
+    parser.pair_trades).
 
     skip_deleted=True (normaler "Jetzt synchronisieren"-Sync) filtert vorher
     ueber deleted_trade_keys gemeldete Fingerprints heraus, sonst wuerde ein
@@ -641,6 +643,17 @@ def insert_trades(trades: list[dict], source: str = "import", account_id: int | 
                         """UPDATE trades SET volume = :volume
                            WHERE entry_order_id = :entry_order_id AND exit_order_id = :exit_order_id
                            AND volume IS NULL""",
+                        row,
+                    )
+                    # Mehr Kontrakte als gespeichert = frueher verlorene Teilstuecke
+                    # (pair_trades legte je Kontrakt einen Trade an, die UNIQUE-Bremse
+                    # behielt nur den ersten) - Volumen und Betraege korrigieren.
+                    conn.execute(
+                        """UPDATE trades SET volume = :volume, entry_price = :entry_price,
+                               exit_price = :exit_price, exit_time = :exit_time, points = :points,
+                               gross_usd = :gross_usd, commission_usd = :commission_usd, net_usd = :net_usd
+                           WHERE entry_order_id = :entry_order_id AND exit_order_id = :exit_order_id
+                           AND volume < :volume""",
                         row,
                     )
                 if row["risk_usd"] is not None:

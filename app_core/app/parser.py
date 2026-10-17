@@ -51,6 +51,12 @@ def pair_trades(fills: list[dict]) -> list[dict]:
         groups[key].append(f)
 
     trades = []
+    # Je Kontrakt entsteht unten ein Teilstueck; Teilstuecke derselben Entry- und
+    # Exit-Order werden zu einem Trade mit volume = Kontrakte zusammengefasst.
+    # Frueher wurde jedes einzeln angelegt - mit gleichem (entry_order_id,
+    # exit_order_id) verwarf die UNIQUE-Bremse in der DB alle bis auf das erste,
+    # ein 2-Kontrakt-Trade stand so nur mit halbem Ergebnis im Journal.
+    by_orders: dict[tuple, dict] = {}
     for (day, instrument), group_fills in groups.items():
         group_fills.sort(key=lambda f: f["time"])
         open_entries: deque = deque()
@@ -75,7 +81,20 @@ def pair_trades(fills: list[dict]) -> list[dict]:
                     gross = points * pv
                     commission_total = entry["commission"] + per_unit_commission
                     net = gross - commission_total
-                    trades.append(dict(
+                    key = (entry["order_id"], f["order_id"])
+                    merged = by_orders.get(key) if all(key) else None
+                    if merged:
+                        n = merged["volume"]
+                        merged["entry_price"] = (merged["entry_price"] * n + entry["price"]) / (n + 1)
+                        merged["exit_price"] = (merged["exit_price"] * n + f["price"]) / (n + 1)
+                        merged["points"] = round((merged["points"] * n + points) / (n + 1), 4)
+                        merged["gross_usd"] = round(merged["gross_usd"] + gross, 2)
+                        merged["commission_usd"] = round(merged["commission_usd"] + commission_total, 2)
+                        merged["net_usd"] = round(merged["net_usd"] + net, 2)
+                        merged["exit_time"] = max(merged["exit_time"], f["time"].isoformat())
+                        merged["volume"] = n + 1
+                        continue
+                    trade = dict(
                         day=str(day),
                         instrument=instrument,
                         direction=direction,
@@ -91,8 +110,11 @@ def pair_trades(fills: list[dict]) -> list[dict]:
                         entry_order_id=entry["order_id"],
                         exit_order_id=f["order_id"],
                         source="ninjatrader",
-                        volume=1,  # Fills werden oben je Kontrakt einzeln aufgeteilt (siehe open_entries)
-                    ))
+                        volume=1,  # waechst beim Zusammenfassen (siehe by_orders)
+                    )
+                    trades.append(trade)
+                    if all(key):
+                        by_orders[key] = trade
 
     trades.sort(key=lambda t: t["entry_time"])
     return trades
