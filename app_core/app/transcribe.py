@@ -18,7 +18,17 @@ import tempfile
 import time
 from pathlib import Path
 
-LOCAL = Path(os.environ.get("LOCALAPPDATA", "")) / "whisper.cpp"
+
+def _whisper_dir() -> Path:
+    """Erster Ort mit whisper-cli.exe. %USERPROFILE% steht mit drin, weil
+    gepackte Apps (MSIX, z. B. die Claude-App) Schreibzugriffe auf AppData in
+    eine private Kopie umleiten - von dort installiert sieht ein normal
+    gestarteter Server den Ordner unter %LOCALAPPDATA% nicht."""
+    dirs = [Path(os.environ.get(v, "")) / "whisper.cpp" for v in ("LOCALAPPDATA", "USERPROFILE")]
+    return next((d for d in dirs if (d / "Release" / "whisper-cli.exe").is_file()), dirs[0])
+
+
+LOCAL = _whisper_dir()
 WHISPER_CLI = LOCAL / "Release" / "whisper-cli.exe"
 MODEL = LOCAL / "models" / "ggml-large-v3-turbo.bin"
 VAD_MODEL = LOCAL / "models" / "ggml-silero-v5.1.2.bin"
