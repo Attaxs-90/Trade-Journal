@@ -114,6 +114,8 @@ liegt unverändert in `data/backups/` und kann jederzeit zurückkopiert werden
 ## Betrieb & Tests
 
 Siehe [CLAUDE.md](../CLAUDE.md) für Start-/Neustart-Verhalten (kein
-Auto-Reload), Port-Konflikte und die Design-Entscheidungen im Projekt. Ein
-Testframework gibt es bewusst nicht — Verifikation läuft gegen den laufenden
-Server, z. B. `curl -s "http://127.0.0.1:8420/api/days" | python -m json.tool`.
+Auto-Reload), Port-Konflikte und die Design-Entscheidungen im Projekt. Tests
+(nur Standardbibliothek, gegen eine Temp-Datenbank):
+`cd app_core && python -m unittest discover -s tests -t .` — die Oberfläche
+zusätzlich gegen den laufenden Server prüfen, z. B.
+`curl -s "http://127.0.0.1:8420/api/days" | python -m json.tool`.
