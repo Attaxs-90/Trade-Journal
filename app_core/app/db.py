@@ -478,7 +478,22 @@ MIGRATIONS: list[str] = [
         ref_key TEXT,
         updated_at TEXT NOT NULL
     )""",                                                                # -> Version 51
+    # Tagesjournal: Setup gesehen, aber nicht genommen (1 = ja, NULL = keine Aussage),
+    # dazu ein optionaler Grund aus MISSED_REASONS.
+    "ALTER TABLE journal_entries ADD COLUMN missed_setup INTEGER",       # -> Version 52
+    "ALTER TABLE journal_entries ADD COLUMN missed_reason TEXT",         # -> Version 53
 ]
+
+# Gruende fuer ein nicht genommenes Setup: Schluessel -> Anzeigename. Die
+# Anzeigenamen stehen fuer die Auswertung hier, das Frontend (core.js,
+# MISSED_REASONS) spiegelt sie fuer die Auswahl - beide Listen zusammen aendern.
+MISSED_REASONS = {
+    "angst": "Angst",
+    "zweifel": "Zweifel am Setup",
+    "nach_verlust": "Nach Verlust",
+    "abgelenkt": "Abgelenkt / zu spät",
+    "sonstiges": "Sonstiges",
+}
 
 
 # Wiederverwendung der Verbindung innerhalb eines Aufrufs: viele Funktionen hier
@@ -1064,6 +1079,8 @@ def list_days(account_keys: list[str] | None = None, tag_keys: list[str] | None 
             entry = journal.get(d["day"])
             d["has_journal"] = entry is not None
             d["journal_rating"] = entry["rating"] if entry else None
+            d["missed_setup"] = bool(entry and entry["missed_setup"])
+            d["missed_reason"] = entry["missed_reason"] if entry else None
             result.append(d)
         return result
 
@@ -1300,9 +1317,10 @@ def get_trades_for_export(account_keys: list[str] | None = None, tag_keys: list[
 
 
 def journal_day_details(start: str | None = None, end: str | None = None) -> dict[str, dict]:
-    """ref_key -> {rating, mood, followed_plan} fuer Tages-Journal-Eintraege im
-    Zeitraum - eine Query, analog zu journal_map(), aber mit den zusaetzlichen
-    Feldern, die die Journal-Korrelations-Auswertungen brauchen."""
+    """ref_key -> {rating, mood, followed_plan, missed_setup, missed_reason} fuer
+    Tages-Journal-Eintraege im Zeitraum - eine Query, analog zu journal_map(),
+    aber mit den zusaetzlichen Feldern, die die Journal-Korrelations-Auswertungen
+    brauchen."""
     parts = ["entry_type = 'day'"]
     params: list = []
     if start:
@@ -1313,10 +1331,15 @@ def journal_day_details(start: str | None = None, end: str | None = None) -> dic
         params.append(end)
     with get_conn() as conn:
         rows = conn.execute(
-            f"SELECT ref_key, rating, mood, followed_plan FROM journal_entries WHERE {' AND '.join(parts)}",
+            f"""SELECT ref_key, rating, mood, followed_plan, missed_setup, missed_reason
+                FROM journal_entries WHERE {' AND '.join(parts)}""",
             params,
         ).fetchall()
-    return {r["ref_key"]: dict(rating=r["rating"], mood=r["mood"], followed_plan=r["followed_plan"]) for r in rows}
+    return {
+        r["ref_key"]: dict(rating=r["rating"], mood=r["mood"], followed_plan=r["followed_plan"],
+                           missed_setup=r["missed_setup"], missed_reason=r["missed_reason"])
+        for r in rows
+    }
 
 
 def get_trades_in_range(start_day: str, end_day: str, account_keys: list[str] | None = None,
@@ -1505,28 +1528,34 @@ def bulk_delete_journal_entries(entry_type: str, ref_keys: list[str]) -> int:
 
 def upsert_journal_entry(entry_type: str, ref_key: str, title: str = "", content_html: str = "",
                           plain_text: str = "", rating: int | None = None, mood: int | None = None,
-                          followed_plan: int | None = None, tag_ids: list[int] | None = None) -> dict | None:
+                          followed_plan: int | None = None, tag_ids: list[int] | None = None,
+                          missed_setup: bool = False, missed_reason: str | None = None) -> dict | None:
     """Legt einen Eintrag an oder aktualisiert ihn. Ein komplett leerer Eintrag
     (kein Text, keine Kennzahl, kein Tag) wird geloescht statt als Karteileiche
     stehen zu bleiben - sonst fuellt sich die Liste mit leeren Tagen, sobald man
-    den Editor nur einmal geoeffnet hat."""
+    den Editor nur einmal geoeffnet hat. missed_reason gilt nur zusammen mit
+    missed_setup und nur, wenn er in MISSED_REASONS steht."""
     tag_ids = tag_ids or []
+    missed = 1 if missed_setup else None
+    reason = missed_reason if missed and missed_reason in MISSED_REASONS else None
     if (not plain_text.strip() and not content_html.strip() and not title.strip() and not tag_ids
-            and rating is None and mood is None and followed_plan is None):
+            and rating is None and mood is None and followed_plan is None and not missed):
         delete_journal_entry(entry_type, ref_key)
         return None
     with get_conn() as conn:
         conn.execute(
             """INSERT INTO journal_entries
                  (entry_type, ref_key, title, content_html, plain_text, rating, mood,
-                  followed_plan, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                  followed_plan, missed_setup, missed_reason, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
                ON CONFLICT(entry_type, ref_key) DO UPDATE SET
                  title = excluded.title, content_html = excluded.content_html,
                  plain_text = excluded.plain_text, rating = excluded.rating,
                  mood = excluded.mood, followed_plan = excluded.followed_plan,
+                 missed_setup = excluded.missed_setup, missed_reason = excluded.missed_reason,
                  updated_at = excluded.updated_at""",
-            (entry_type, ref_key, title, content_html, plain_text, rating, mood, followed_plan),
+            (entry_type, ref_key, title, content_html, plain_text, rating, mood, followed_plan,
+             missed, reason),
         )
         entry_id = conn.execute(
             "SELECT id FROM journal_entries WHERE entry_type = ? AND ref_key = ?",
@@ -1561,7 +1590,8 @@ def _journal_gaps(start: str | None, end: str | None, limit: int) -> list[dict]:
         ).fetchall()
     return [
         dict(id=None, entry_type="day", ref_key=r["day"], title="", content_html="", plain_text="",
-             rating=None, mood=None, followed_plan=None, created_at=None, updated_at=None,
+             rating=None, mood=None, followed_plan=None, missed_setup=None, missed_reason=None,
+             created_at=None, updated_at=None,
              tags=[], day_stats=dict(r))
         for r in rows
     ]
@@ -1662,8 +1692,9 @@ def journal_month_summary() -> list[dict]:
 
 
 def journal_map(entry_type: str = "day", start: str | None = None, end: str | None = None) -> dict[str, dict]:
-    """ref_key -> {rating} fuer vorhandene Eintraege. Eine Query, damit Uebersicht
-    und Monatsgrid ihre Journal-Marker ohne Zusatzabfrage pro Tag setzen koennen."""
+    """ref_key -> {rating, missed_setup, missed_reason} fuer vorhandene Eintraege.
+    Eine Query, damit Uebersicht und Monatsgrid ihre Journal-Marker ohne
+    Zusatzabfrage pro Tag setzen koennen."""
     parts = ["entry_type = ?"]
     params: list = [entry_type]
     if start:
@@ -1674,9 +1705,13 @@ def journal_map(entry_type: str = "day", start: str | None = None, end: str | No
         params.append(end)
     with get_conn() as conn:
         rows = conn.execute(
-            f"SELECT ref_key, rating FROM journal_entries WHERE {' AND '.join(parts)}", params
+            f"SELECT ref_key, rating, missed_setup, missed_reason FROM journal_entries WHERE {' AND '.join(parts)}",
+            params,
         ).fetchall()
-    return {r["ref_key"]: {"rating": r["rating"]} for r in rows}
+    return {
+        r["ref_key"]: {"rating": r["rating"], "missed_setup": r["missed_setup"], "missed_reason": r["missed_reason"]}
+        for r in rows
+    }
 
 
 def _journal_period_clause(start_day: str, end_day: str, period_refs: list[tuple[str, str]]) -> tuple[str, list]:

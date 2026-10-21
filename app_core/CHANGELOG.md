@@ -13,6 +13,9 @@
   Screenshots und alle übrigen Bereiche als Notizbücher, liest OneNote nur.
 - Übersicht, Trades, Auswertungen, Kalender, Strategie, Konten & Sync,
   Export und Einstellungen bleiben unter „Werkzeuge“ erreichbar.
+- Neue Tagesmarkierung „Setup nicht genommen“ mit optionalem Grund (Angst,
+  Zweifel am Setup, Nach Verlust, Abgelenkt, Sonstiges): sichtbar im Kalender
+  und in der Monatsliste, auswertbar unter Auswertungen.
 - Strg+Bild auf/ab blättert durch die Seiten.
 - Aufzeichnungen & Dateien: Session-Videos, Reports und Exporte aus deinen
   Ordnern erscheinen automatisch auf dem passenden Tag (bzw. KW/Monat), Videos

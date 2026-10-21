@@ -2084,6 +2084,15 @@ html[data-newsbar="collapsed"] .app .newsbar-body { display: none; }
   background: var(--accent-fill); border-color: var(--accent); color: var(--accent); font-weight: 600;
 }
 .journal-score-clear { color: var(--text-faint); padding: 4px 7px; }
+.journal-missed-reason {
+  background: var(--bg); border: 1px solid var(--border); color: var(--text-dim);
+  border-radius: 6px; padding: 4px 6px; font-size: 12px; font-family: var(--font-sans);
+}
+/* Markierung "Setup gesehen, nicht genommen" in Kalender, Monatsliste und Journal-Liste. */
+.missed-badge {
+  display: inline-block; white-space: nowrap; font-size: 10.5px; line-height: 1.3; padding: 1px 6px;
+  border-radius: 8px; border: 1px solid var(--accent); color: var(--accent); background: var(--accent-fill);
+}
 
 .journal-templates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
 .journal-tpl-manage-link {
@@ -2111,7 +2120,9 @@ html[data-newsbar="collapsed"] .app .newsbar-body { display: none; }
 
 .journal-marker { cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); }
 .cell-icons { position: absolute; top: 6px; right: 8px; display: flex; align-items: center; gap: 4px; color: var(--text-dim); }
-.cell-journal-icon, .cell-image-icon { display: inline-flex; line-height: 1; }
+.cell-journal-icon, .cell-image-icon, .cell-missed-icon { display: inline-flex; line-height: 1; }
+.cell-missed-icon { color: var(--accent); }
+.cell-missed-icon .ui-icon { width: 12px; height: 12px; }
 .cell-journal-icon { cursor: pointer; border-radius: 4px; padding: 1px; }
 .cell-journal-icon:hover { background: var(--bg-hover); }
 .cell-journal-icon-empty { opacity: 0.32; }

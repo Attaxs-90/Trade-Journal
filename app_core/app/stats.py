@@ -258,6 +258,8 @@ def build_month_payload(year: int, month: int, account_keys: list[str] | None = 
         entry = journal.get(str(d))
         row["has_journal"] = entry is not None
         row["journal_rating"] = entry["rating"] if entry else None
+        row["missed_setup"] = bool(entry and entry["missed_setup"])
+        row["missed_reason"] = entry["missed_reason"] if entry else None
         row["has_image"] = str(d) in image_days
         day_rows.append(row)
 

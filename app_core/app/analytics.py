@@ -134,6 +134,20 @@ def _bucket_followed_plan(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
     return [("yes", "Ja", 0)] if fp else [("no", "Nein", 1)]
 
 
+def _bucket_missed_setup(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
+    """Trades von Tagen, an denen ein Setup gesehen, aber nicht genommen wurde -
+    aufgeschluesselt nach Grund. Tage ganz ohne Trade tauchen hier nicht auf
+    (die Auswertung laeuft ueber Trades); sie zeigt der Kalender."""
+    j = ctx["journal"].get(t["day"])
+    if not j or not j["missed_setup"]:
+        return [("no", "Nicht markiert", 0)]
+    reason = j["missed_reason"]
+    keys = list(db.MISSED_REASONS)
+    if reason in db.MISSED_REASONS:
+        return [(reason, f"Verpasst: {db.MISSED_REASONS[reason]}", 1 + keys.index(reason))]
+    return [("yes", "Verpasst: ohne Grund", 1 + len(keys))]
+
+
 def _bucket_rules(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
     """Regel-Einhaltung am Trade selbst (trade_rule_status), nicht das
     Tagesjournal wie followed_plan - gleiche Ableitung wie "Plan befolgt" auf
@@ -161,12 +175,13 @@ DIMENSIONS: dict[str, dict] = {
     "rating": {"label": "Tagesbewertung", "bucket": _bucket_rating, "sort": "sort_key"},
     "mood": {"label": "Verfassung", "bucket": _bucket_mood, "sort": "sort_key"},
     "followed_plan": {"label": "Plan befolgt (Tagesjournal)", "bucket": _bucket_followed_plan, "sort": "sort_key"},
+    "missed_setup": {"label": "Setup nicht genommen (Tagesjournal)", "bucket": _bucket_missed_setup, "sort": "sort_key"},
     "rules": {"label": "Regeln eingehalten (Trade)", "bucket": _bucket_rules, "sort": "sort_key"},
 }
 
 # Kennzeichnet Dimensionen, die Journal-Tagesdaten brauchen - baut build_context()
 # den Journal-Anteil nur dann, wenn eine Auswertung ihn tatsaechlich benutzt.
-JOURNAL_DIMENSIONS = {"rating", "mood", "followed_plan"}
+JOURNAL_DIMENSIONS = {"rating", "mood", "followed_plan", "missed_setup"}
 
 
 def build_context(trades: list[dict], dimension: str | None = None) -> dict:

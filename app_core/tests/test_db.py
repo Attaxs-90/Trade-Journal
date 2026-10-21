@@ -31,6 +31,44 @@ class RuleStatusTest(unittest.TestCase):
         self.assertEqual(db.trade_rule_compliance(), {})
 
 
+class MissedSetupTest(unittest.TestCase):
+    def setUp(self):
+        temp_db()
+
+    def test_nur_markierung_ist_kein_leerer_eintrag(self):
+        entry = db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reason="angst")
+        self.assertEqual(entry["missed_setup"], 1)
+        self.assertEqual(entry["missed_reason"], "angst")
+        # Markierung weg + sonst leer -> Eintrag verschwindet
+        self.assertIsNone(db.upsert_journal_entry("day", "2026-09-01"))
+        self.assertIsNone(db.get_journal_entry("day", "2026-09-01"))
+
+    def test_grund_nur_mit_markierung_und_nur_bekannte(self):
+        entry = db.upsert_journal_entry("day", "2026-09-01", plain_text="x", missed_reason="angst")
+        self.assertIsNone(entry["missed_setup"])
+        self.assertIsNone(entry["missed_reason"])
+        entry = db.upsert_journal_entry("day", "2026-09-01", plain_text="x", missed_setup=True, missed_reason="gibts-nicht")
+        self.assertEqual(entry["missed_setup"], 1)
+        self.assertIsNone(entry["missed_reason"])
+
+    def test_kalender_und_details_liefern_markierung(self):
+        db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reason="zweifel")
+        db.upsert_journal_entry("day", "2026-09-02", plain_text="x")
+        jm = db.journal_map("day")
+        self.assertEqual(jm["2026-09-01"]["missed_reason"], "zweifel")
+        self.assertIsNone(jm["2026-09-02"]["missed_setup"])
+        self.assertEqual(db.journal_day_details()["2026-09-01"]["missed_setup"], 1)
+
+    def test_auswertung_nach_grund(self):
+        from app import analytics
+        insert([make_trade(1, day="2026-09-01", net=100), make_trade(2, day="2026-09-02", net=-50)])
+        db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reason="angst")
+        trades = db.get_trades_in_range("2026-09-01", "2026-09-02")
+        ctx = analytics.build_context(trades, "missed_setup")
+        labels = [r["label"] for r in analytics.breakdown(trades, "missed_setup", ctx)]
+        self.assertEqual(labels, ["Nicht markiert", "Verpasst: Angst"])
+
+
 class Mt5KeyTest(unittest.TestCase):
     def setUp(self):
         temp_db()

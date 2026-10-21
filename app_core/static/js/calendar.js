@@ -1,6 +1,6 @@
 /* Monatsuebersicht, Tages-Modal und der gemeinsame Modal-Rahmen. */
 
-import { api, attachOutsideClose, cls, escapeHtml, fmtDate, fmtNum, fmtSigned, fmtTime, fmtVolume, ICON_IMAGE, ICON_JOURNAL, state, tile, withFilter } from './core.js';
+import { api, attachOutsideClose, cls, escapeHtml, fmtDate, fmtNum, fmtSigned, fmtTime, fmtVolume, ICON_IMAGE, ICON_JOURNAL, ICON_MISSED, missedTitle, state, tile, withFilter } from './core.js';
 import { getAccountOptions } from './filters.js';
 import { closeLightbox } from './images.js';
 import { clearActiveJournal, flushJournal, mountJournalEditor, renderJournalList } from './journal.js';
@@ -243,6 +243,7 @@ export async function renderMonth() {
       + (newsEntry ? `<button type="button" class="cell-news-chip" style="background:${impactColorVar(newsEntry.impact)}" title="Klicken für Details">${escapeHtml(newsLabel)}</button>` : "")
       + `</div>`
       + `<div class="cell-icons">`
+      + (d.missed_setup ? `<span class="cell-missed-icon" title="${missedTitle(d.missed_reason)}">${ICON_MISSED}</span>` : "")
       + `<span class="cell-journal-icon${d.has_journal ? "" : " cell-journal-icon-empty"}" title="${d.has_journal ? "Journal-Eintrag vorhanden - anzeigen" : "Noch kein Journal-Eintrag - anlegen"}">${ICON_JOURNAL}</span>`
       + (d.has_image ? `<span class="cell-image-icon" title="Bild vorhanden">${ICON_IMAGE}</span>` : "")
       + `</div>`
@@ -291,7 +292,7 @@ export async function renderMonth() {
       <td class="${hasTrades ? cls(d.points) : ""}">${hasTrades ? fmtSigned(d.points, 2) : "–"}</td>
       <td class="${hasTrades ? cls(d.net) : ""}">${hasTrades ? fmtSigned(d.net) + " $" : "–"}</td>
       <td class="journal-cell">${d.has_journal
-        ? `<span class="journal-marker" title="Journal-Eintrag vorhanden${d.journal_rating ? " – Bewertung " + d.journal_rating + "/5" : ""}">${ICON_JOURNAL}${d.journal_rating ? ` ${d.journal_rating}/5` : ""}</span>`
+        ? `<span class="journal-marker" title="Journal-Eintrag vorhanden${d.journal_rating ? " – Bewertung " + d.journal_rating + "/5" : ""}">${ICON_JOURNAL}${d.journal_rating ? ` ${d.journal_rating}/5` : ""}</span>${d.missed_setup ? ` <span class="missed-badge" title="${missedTitle(d.missed_reason)}">Setup verpasst</span>` : ""}`
         : `<span class="muted">–</span>`}</td>
       <td>${d.has_image ? `<span title="Bild vorhanden">${ICON_IMAGE}</span>` : `<span class="muted">–</span>`}</td>
     `;

@@ -1,7 +1,7 @@
 /* Journal: Editor (Quill), Journal-Seite, Jahr/Monat-Uebersicht, Suche. */
 
 import { monthLabel, openDayModal } from './calendar.js';
-import { JOURNAL_AUTOSAVE_MS, JOURNAL_FONTS, JOURNAL_SIZES, api, cls, escapeHtml, fmtDate, fmtSigned, readStoredArray, showAppError, state, tile, writeStored } from './core.js';
+import { JOURNAL_AUTOSAVE_MS, JOURNAL_FONTS, JOURNAL_SIZES, MISSED_REASONS, api, cls, escapeHtml, fmtDate, fmtSigned, missedTitle, readStoredArray, showAppError, state, tile, writeStored } from './core.js';
 import { confirmDelete } from './dialogs.js';
 import { buildTagChipGroups, getTags } from './filters.js';
 import { activeNotebookNote, clearNbDrag, nbDrag, notebookCreateDirect, notebookMoveTo, renderNotebookSearchResults, saveNotebookNote, switchJournalTab } from './notebooks.js';
@@ -86,6 +86,8 @@ export async function saveJournal(force = false, j = activeJournal) {
     rating: j.rating,
     mood: j.mood,
     followed_plan: j.followedPlan,
+    missed_setup: j.missedSetup,
+    missed_reason: j.missedSetup ? j.missedReason : null,
     tag_ids: [...j.tagIds],
   };
   try {
@@ -116,6 +118,9 @@ async function deleteJournalEntry(j) {
   j.rating = null;
   j.mood = null;
   j.followedPlan = null;
+  j.missedSetup = false;
+  j.missedReason = null;
+  j.paintMissed?.();
   j.tagIds.clear();
   j.host.querySelectorAll(".journal-score-btn.active, .journal-plan-btn.active").forEach(b => b.classList.remove("active"));
   j.host.querySelectorAll(".tag-chip-filter.active").forEach(c => c.classList.remove("active"));
@@ -217,6 +222,16 @@ export async function mountJournalEditor(host, refKey, opts = {}) {
             <button type="button" class="journal-plan-btn" data-plan="1">Ja</button>
             <button type="button" class="journal-plan-btn" data-plan="0">Nein</button>
           </div>
+        </div>
+        <div class="journal-metric" data-metric="missed">
+          <span class="journal-metric-label">Setup nicht genommen</span>
+          <div class="journal-score-row">
+            <button type="button" class="journal-plan-btn journal-missed-btn" title="Setup gesehen, aber nicht genommen">Ja</button>
+            <select class="journal-missed-reason" title="Grund (optional)">
+              <option value="">Grund (optional)</option>
+              ${Object.entries(MISSED_REASONS).map(([k, label]) => `<option value="${k}">${label}</option>`).join("")}
+            </select>
+          </div>
         </div>`}
       </div>
       <div class="journal-templates"></div>
@@ -264,6 +279,8 @@ export async function mountJournalEditor(host, refKey, opts = {}) {
     rating: entry ? entry.rating : null,
     mood: entry ? entry.mood : null,
     followedPlan: entry ? entry.followed_plan : null,
+    missedSetup: !!(entry && entry.missed_setup),
+    missedReason: entry ? entry.missed_reason : null,
     tagIds: new Set((entry ? entry.tags : []).map(t => t.id)),
     statusEl: host.querySelector(".journal-status"),
     onSaved: opts.onSaved || null,
@@ -325,6 +342,29 @@ export async function mountJournalEditor(host, refKey, opts = {}) {
       journalMarkDirty(j);
     });
   });
+
+  // "Setup nicht genommen" gibt es nur am Tag (wie "Plan befolgt"); die Elemente
+  // fehlen bei Woche/Monat/Trade-Eintraegen.
+  const missedBtn = host.querySelector(".journal-missed-btn");
+  const missedSel = host.querySelector(".journal-missed-reason");
+  if (missedBtn) {
+    j.paintMissed = () => {
+      missedBtn.classList.toggle("active", j.missedSetup);
+      missedSel.hidden = !j.missedSetup;
+      missedSel.value = j.missedReason || "";
+    };
+    j.paintMissed();
+    missedBtn.addEventListener("click", () => {
+      j.missedSetup = !j.missedSetup;
+      if (!j.missedSetup) j.missedReason = null;
+      j.paintMissed();
+      journalMarkDirty(j);
+    });
+    missedSel.addEventListener("change", () => {
+      j.missedReason = missedSel.value || null;
+      journalMarkDirty(j);
+    });
+  }
 
   const chipWrap = host.querySelector(".journal-tag-chips");
   if (!tags.length) {
@@ -684,6 +724,7 @@ export async function renderJournalList() {
     const meta = [
       stats ? `${stats.trade_count} Trade(s)` : null,
       entry.rating ? journalStars(entry.rating) : null,
+      entry.missed_setup ? `<span class="missed-badge" title="${missedTitle(entry.missed_reason)}">Setup nicht genommen</span>` : null,
     ].filter(Boolean).join(" · ");
     item.innerHTML = `
       <div class="journal-item-top">

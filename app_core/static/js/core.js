@@ -126,6 +126,19 @@ export function tile(label, value, extraClass = "") {
 }
 export const JOURNAL_FONTS = ["Georgia", "Verdana", "Trebuchet MS", "Courier New", "Arial"];
 export const JOURNAL_SIZES = ["12px", "14px", "16px", "18px", "24px", "32px"];
+// Durchgestrichenes Auge: Setup gesehen, aber nicht genommen (Kalenderzelle).
+export const ICON_MISSED = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+// Gruende fuer "Setup nicht genommen" - spiegelt db.MISSED_REASONS, beide zusammen aendern.
+export const MISSED_REASONS = {
+  angst: "Angst",
+  zweifel: "Zweifel am Setup",
+  nach_verlust: "Nach Verlust",
+  abgelenkt: "Abgelenkt / zu spät",
+  sonstiges: "Sonstiges",
+};
+export function missedTitle(reason) {
+  return "Setup gesehen, nicht genommen" + (MISSED_REASONS[reason] ? ` – ${MISSED_REASONS[reason]}` : "");
+}
 
 export const JOURNAL_AUTOSAVE_MS = 1500;
 

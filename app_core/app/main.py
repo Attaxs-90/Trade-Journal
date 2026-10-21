@@ -316,6 +316,8 @@ class JournalEntryUpdate(BaseModel):
     rating: int | None = None
     mood: int | None = None
     followed_plan: int | None = None
+    missed_setup: bool = False         # Setup gesehen, aber nicht genommen
+    missed_reason: str | None = None   # optional, Schluessel aus db.MISSED_REASONS
     tag_ids: list[int] = []
 
 
@@ -1055,7 +1057,7 @@ def api_save_journal(entry_type: str, ref_key: str, payload: JournalEntryUpdate)
     entry = db.upsert_journal_entry(
         entry_type, ref_key, payload.title, payload.content_html, payload.plain_text,
         _clamp_score(payload.rating), _clamp_score(payload.mood),
-        payload.followed_plan, payload.tag_ids,
+        payload.followed_plan, payload.tag_ids, payload.missed_setup, payload.missed_reason,
     )
     return {"entry": entry}
 
