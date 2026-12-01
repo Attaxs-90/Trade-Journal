@@ -270,6 +270,11 @@ class AccountRename(BaseModel):
 class AccountLimitsUpdate(BaseModel):
     daily_loss_limit: float | None = Field(default=None, gt=0)
     max_loss_limit: float | None = Field(default=None, gt=0)
+    default_sl_points: float | None = Field(default=None, gt=0)
+
+
+class DaySlUpdate(BaseModel):
+    sl_points: float | None = Field(default=None, gt=0)
 
 
 class BackupSettingsUpdate(BaseModel):
@@ -448,8 +453,10 @@ def _import_csv_sync(raw: bytes, account_id: int | None) -> dict:
     if account_id is not None and not db.get_account(account_id):
         raise HTTPException(400, "Ausgewaehltes Konto existiert nicht.")
     inserted = db.insert_trades(trades, account_id=account_id)
+    risk_filled = db.apply_default_risk(account_id) if account_id is not None else 0
     days_touched = sorted(set(t["day"] for t in trades))
-    return {"parsed": len(trades), "inserted": inserted, "skipped": len(trades) - inserted, "days": days_touched}
+    return {"parsed": len(trades), "inserted": inserted, "skipped": len(trades) - inserted, "days": days_touched,
+            "risk_filled": risk_filled}
 
 
 @app.get("/api/days")
@@ -520,7 +527,8 @@ def api_day_detail(day: str, accounts: str | None = None, tags: str | None = Non
     # auch Tage ganz ohne Trade/Bild/Journal-Eintrag, um dort den allerersten
     # Eintrag anzulegen - mit demselben Tagesdetail-Template wie ueberall sonst.
     stats = day_stats(trades)
-    return {"trades": trades, "stats": stats, "images": images}
+    sl = db.day_sl_settings(day, {t["account_id"] for t in trades if t["account_id"] is not None})
+    return {"trades": trades, "stats": stats, "images": images, "sl_settings": sl}
 
 
 @app.put("/api/trades/{trade_id}/notes")
@@ -534,7 +542,8 @@ def api_update_trade_risk(trade_id: int, payload: RiskUpdate):
     if not db.get_trade(trade_id):
         raise HTTPException(404, "Trade nicht gefunden.")
     db.update_trade_risk(trade_id, payload.risk_usd)
-    return {"ok": True}
+    t = db.get_trade(trade_id)
+    return {"risk_usd": t["risk_usd"], "risk_auto": t["risk_auto"]}
 
 
 @app.delete("/api/trades/{trade_id}")
@@ -768,8 +777,17 @@ def api_rename_account(account_id: int, payload: AccountRename):
 def api_update_account_limits(account_id: int, payload: AccountLimitsUpdate):
     if not db.get_account(account_id):
         raise HTTPException(404, "Konto nicht gefunden.")
-    db.set_account_limits(account_id, payload.daily_loss_limit, payload.max_loss_limit)
-    return {"ok": True}
+    changed = db.set_account_limits(account_id, payload.daily_loss_limit, payload.max_loss_limit,
+                                    payload.default_sl_points)
+    return {"risk_changed": changed}
+
+
+@app.put("/api/accounts/{account_id}/day-sl/{day}")
+def api_set_day_sl(account_id: int, day: str, payload: DaySlUpdate):
+    _check_day(day)
+    if not db.get_account(account_id):
+        raise HTTPException(404, "Konto nicht gefunden.")
+    return {"risk_changed": db.set_day_sl(account_id, day, payload.sl_points)}
 
 
 @app.post("/api/trades/reassign")
@@ -834,11 +852,13 @@ def _run_account_sync_locked(account: dict, full: bool = False) -> dict:
     trades = result["trades"]
 
     inserted = db.insert_trades(trades, source=account["platform"], account_id=account["id"], skip_deleted=not full)
+    risk_filled = db.apply_default_risk(account["id"])
     db.set_last_sync(account["id"], to_date.isoformat())
     if result.get("balance") is not None:
         db.set_synced_balance(account["id"], result["balance"])
     days_touched = sorted(set(t["day"] for t in trades))
-    return {"parsed": len(trades), "inserted": inserted, "skipped": len(trades) - inserted, "days": days_touched}
+    return {"parsed": len(trades), "inserted": inserted, "skipped": len(trades) - inserted, "days": days_touched,
+            "risk_filled": risk_filled}
 
 
 def _startup_sync_accounts():

@@ -117,3 +117,52 @@ class PropLimitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultRiskTest(unittest.TestCase):
+    """Standard-SL je Konto -> risk_usd (siehe db.apply_default_risk)."""
+
+    def setUp(self):
+        temp_db()
+        self.acc = db.add_account("Lucid", "ninjatrader", "", "", "")
+        # MNQ: 2 $/Punkt je Kontrakt; t3 ist Breakeven (points = 0), t4 hat manuelles Risiko
+        self.t1, self.t2, self.t3, self.t4 = insert([
+            make_trade(1, instrument="MNQ", points=5, gross_usd=10, volume=1),
+            make_trade(2, day="2026-09-02", instrument="MNQ", points=-5, gross_usd=-20, volume=2),
+            make_trade(3, instrument="MNQ", points=0, gross_usd=0, volume=3),
+            make_trade(4, instrument="MNQ", points=5, gross_usd=10, volume=1, risk=99.0),
+        ], account_id=self.acc)
+
+    def risks(self):
+        return [db.get_trade(t)["risk_usd"] for t in (self.t1, self.t2, self.t3, self.t4)]
+
+    def test_standard_sl_fuellt_nur_leere(self):
+        self.assertEqual(db.set_account_limits(self.acc, None, None, 5), 3)
+        self.assertEqual(self.risks(), [10.0, 20.0, 30.0, 99.0])
+
+    def test_tages_sl_ueberschreibt_standard(self):
+        db.set_account_limits(self.acc, None, None, 5)
+        db.set_day_sl(self.acc, "2026-09-02", 10)
+        self.assertEqual(self.risks(), [10.0, 40.0, 30.0, 99.0])
+        db.set_day_sl(self.acc, "2026-09-02", None)
+        self.assertEqual(self.risks()[1], 20.0)
+
+    def test_standard_entfernen_leert_nur_auto_werte(self):
+        db.set_account_limits(self.acc, None, None, 5)
+        db.set_account_limits(self.acc, None, None, None)
+        self.assertEqual(self.risks(), [None, None, None, 99.0])
+
+    def test_manuell_bleibt_leeren_setzt_zurueck(self):
+        db.set_account_limits(self.acc, None, None, 5)
+        db.update_trade_risk(self.t1, 15.0)
+        db.set_day_sl(self.acc, "2026-09-01", 10)
+        self.assertEqual(db.get_trade(self.t1)["risk_usd"], 15.0)
+        db.update_trade_risk(self.t1, None)
+        self.assertEqual(db.get_trade(self.t1)["risk_usd"], 20.0)
+
+    def test_broker_sl_schlaegt_auto_wert(self):
+        db.set_account_limits(self.acc, None, None, 5)
+        db.insert_trades([make_trade(1, instrument="MNQ", points=5, gross_usd=10, volume=1, risk=7.0)],
+                         account_id=self.acc)
+        t = db.get_trade(self.t1)
+        self.assertEqual((t["risk_usd"], t["risk_auto"]), (7.0, 0))

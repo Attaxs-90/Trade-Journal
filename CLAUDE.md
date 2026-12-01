@@ -48,7 +48,7 @@ Nur was sich nicht aus Code, Kommentaren oder README ableiten laesst: dateiueber
 
 ## Tagebuch (OneNote-Aufbau)
 
-- **Eine KW gehört zum Monat ihres Donnerstags.** Gleich gerechnet in `diary.build_month()`, `db._DIARY_MONTH_SQL` und `monthForDay()` (pages.js) — alle drei zusammen aendern.
+- **Tage stehen in ihrem Kalendermonat; eine KW am Monatswechsel erscheint in beiden Monaten** (je nur mit deren Tagen/Summe). Gleich gerechnet in `diary.build_month()`, `db.diary_month_totals()` und `monthForDay()` (pages.js) — zusammen aendern. Nur beim Monat-Loeschen gehoert der KW-Eintrag zum Monat ihres Donnerstags (`_month_weeks`).
 - Sidebar-Monate = Grundbereich + `diary_months_extra` − `diary_months_hidden`. Monat/Jahr loeschen entfernt nur Journal-Eintraege, **nie Trades**.
 - Journal-Eintraege haengen an `entry_type` + `ref_key`; `day_notes` ist abgeloest und bleibt nur wegen der Migrationen.
 - Vorbefuellte Vorlagen gelten nicht als geaendert (Quill-Quelle `api`).

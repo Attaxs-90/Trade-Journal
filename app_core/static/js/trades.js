@@ -158,8 +158,8 @@ function wireTradeRiskRow(container, trade) {
   const display = container.querySelector("#trade-risk-r-display");
   const hint = container.querySelector(".trade-risk-hint");
   input.value = trade.risk_usd != null ? trade.risk_usd : "";
-  hint.textContent = trade.source === "mt5" && trade.risk_usd != null
-    ? "Automatisch aus dem MT5-Stop-Loss ermittelt." : "";
+  hint.textContent = trade.risk_auto ? "Aus dem Standard-SL des Kontos – Feld leeren setzt zurück."
+    : trade.source === "mt5" && trade.risk_usd != null ? "Automatisch aus dem MT5-Stop-Loss ermittelt." : "";
 
   function refresh() {
     const r = tradeRMultiple(trade);
@@ -174,10 +174,17 @@ function wireTradeRiskRow(container, trade) {
     refresh();
   };
   input.onblur = async () => {
-    await api(`/api/trades/${trade.id}/risk`, {
-      method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ risk_usd: trade.risk_usd }),
-    });
-    hint.textContent = "";
+    Object.assign(trade, await saveTradeRisk(trade));
+    input.value = trade.risk_usd ?? "";
+    refresh();
+    hint.textContent = trade.risk_auto ? "Aus dem Standard-SL des Kontos." : "";
   };
+}
+
+// Speichert risk_usd; leer = zurueck auf Standard-SL, daher den Server-Stand zurueckgeben
+export function saveTradeRisk(trade) {
+  return api(`/api/trades/${trade.id}/risk`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ risk_usd: trade.risk_usd }),
+  });
 }

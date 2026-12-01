@@ -2,7 +2,7 @@
 
 import { getPlatforms } from './accounts.js';
 import { renderAccounts } from './analytics.js';
-import { api, state } from './core.js';
+import { api, riskFilledNote, state } from './core.js';
 import { refreshCurrentView, renderAccountFilter } from './filters.js';
 import { renderNewsFilters, renderNewsSections } from './news.js';
 
@@ -64,18 +64,19 @@ function initGlobalSync() {
         btn.title = "Keine automatisch synchronisierbaren Konten verbunden.";
         return;
       }
-      let inserted = 0, failed = 0;
+      let inserted = 0, failed = 0, riskFilled = 0;
       for (const acc of autoAccounts) {
         try {
           const res = await api(`/api/accounts/${acc.id}/sync`, { method: "POST" });
           inserted += res.inserted;
+          riskFilled += res.risk_filled || 0;
         } catch (err) {
           failed++;
         }
       }
       btn.title = failed
         ? `${inserted} neue Trades importiert, ${failed} Konto(en) fehlgeschlagen.`
-        : `${inserted} neue Trades importiert.`;
+        : `${inserted} neue Trades importiert.` + riskFilledNote(riskFilled);
       await renderAccountFilter();
       refreshCurrentView();
       if (state.view === "accounts") await renderAccounts();

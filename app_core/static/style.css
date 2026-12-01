@@ -2436,6 +2436,10 @@ html[data-newsbar="collapsed"] .app .newsbar-body { display: none; }
 .trade-risk-r.pos { color: var(--green); }
 .trade-risk-r.neg { color: var(--red); }
 .trade-risk-hint { font-size: 11.5px; color: var(--text-faint); }
+/* Kompakte Variante in der Trade-Karte der Tagesansicht */
+.day-trade-field-row .trade-risk-input { width: 80px; padding: 3px 6px; font-size: 13px; text-align: right; }
+.day-risk-r { display: inline-block; min-width: 48px; margin-left: 6px; }
+.day-risk-auto { font-size: 11px; color: var(--text-faint); font-weight: 400; margin-right: 6px; }
 
 /* ---------- Trade teilen (Canvas-Karte) ---------- */
 .share-overlay {
@@ -2864,6 +2868,13 @@ html[data-sidebar="collapsed"] .app .sections-head { display: none; }
 .page-item:hover { background: var(--bg-hover); }
 .page-item.active { background: var(--accent-fill); border-left-color: var(--accent); }
 .page-item.lvl-1 { margin-top: 6px; font-weight: 600; }
+/* KW-Zeile mit Einklapp-Pfeil davor */
+.pi-week-row { display: flex; align-items: center; margin-top: 6px; }
+.pi-week-row .page-item { margin-top: 0; padding-left: 4px; }
+.pi-week-toggle { all: unset; cursor: pointer; flex-shrink: 0; width: 18px; text-align: center; color: var(--text-faint); font-size: 12px; transition: transform 0.15s; }
+.pi-week-toggle:hover { color: var(--text); }
+.pi-week-toggle:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.pi-week-toggle.collapsed { transform: rotate(-90deg); }
 .page-item.lvl-2 { padding-left: 26px; }
 .page-item.no-entry .pi-name { color: var(--text-dim); }
 .page-item.is-today .pi-name { color: var(--accent); font-weight: 600; }

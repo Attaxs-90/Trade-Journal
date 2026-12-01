@@ -3,7 +3,7 @@
 import { getPlatforms, renderImportAccountSelect } from './accounts.js';
 import { closeModal } from './calendar.js';
 import { attachChartTooltip, lineChartSvg } from './chart.js';
-import { accountsQS, api, cls, escapeHtml, expandCollapsibleCard, fmtDate, fmtNum, fmtSigned, initCollapsibleCards, makeSortable, readStoredArray, scrollAndHighlight, setAllCollapsibleCards, showAppError, state, tagsQS, tile, withFilter, writeStored } from './core.js';
+import { accountsQS, api, cls, escapeHtml, expandCollapsibleCard, fmtDate, fmtNum, fmtSigned, initCollapsibleCards, makeSortable, readStoredArray, riskFilledNote, scrollAndHighlight, setAllCollapsibleCards, showAppError, state, tagsQS, tile, withFilter, writeStored } from './core.js';
 import { confirmContinue, deleteAccountFlow } from './dialogs.js';
 import { refreshCurrentView, renderAccountFilter, renderTagFilter } from './filters.js';
 import { mountView, setActiveNav } from './overview.js';
@@ -645,7 +645,7 @@ export async function openAccounts() {
     try {
       const res = await api("/api/import", { method: "POST", body: form });
       statusEl.className = "import-status ok";
-      statusEl.textContent = `${res.inserted} von ${res.parsed} Trades importiert.`;
+      statusEl.textContent = `${res.inserted} von ${res.parsed} Trades importiert.` + riskFilledNote(res.risk_filled);
       await renderAccountFilter();
       if (res.days && res.days.length) openDay(res.days[res.days.length - 1]);
     } catch (err) {
@@ -742,6 +742,7 @@ function buildAccountRow(acc, platforms, isFavorite, isCollapsed) {
         <form class="account-meta account-limits-form" title="Prop-Firm-Limits in $ - leer lassen für kein Limit. Beispiel FTMO 100k: Tagesverlust 5000, Gesamtverlust 10000.">
           Limits: Tagesverlust <input type="number" step="0.01" min="0" class="acc-daily-limit" placeholder="–" value="${acc.daily_loss_limit ?? ""}">
           Gesamtverlust <input type="number" step="0.01" min="0" class="acc-max-limit" placeholder="–" value="${acc.max_loss_limit ?? ""}">
+          <span title="Trades ohne Risiko bekommen automatisch: SL-Punkte × $/Punkt × Kontrakte. Abweichende Tage in der Tagesansicht einstellen.">Standard-SL (Pkt) <input type="number" step="0.25" min="0" class="acc-default-sl" placeholder="–" value="${acc.default_sl_points ?? ""}"></span>
           <button type="submit" class="btn btn-secondary">Speichern</button>
         </form>
       </div>
@@ -875,12 +876,16 @@ function buildAccountRow(acc, platforms, isFavorite, isCollapsed) {
         return Number.isFinite(v) && v > 0 ? v : null;
       };
       try {
-        await api(`/api/accounts/${acc.id}/limits`, {
+        const res = await api(`/api/accounts/${acc.id}/limits`, {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ daily_loss_limit: read(".acc-daily-limit"), max_loss_limit: read(".acc-max-limit") }),
+          body: JSON.stringify({
+            daily_loss_limit: read(".acc-daily-limit"), max_loss_limit: read(".acc-max-limit"),
+            default_sl_points: read(".acc-default-sl"),
+          }),
         });
+        acc.default_sl_points = read(".acc-default-sl");
         statusEl.className = "account-status ok";
-        statusEl.textContent = "Limits gespeichert.";
+        statusEl.textContent = "Gespeichert." + riskFilledNote(res.risk_changed, "aktualisiert");
         if (state.view === "overview") refreshCurrentView();
       } catch (err) {
         statusEl.className = "account-status err";
@@ -894,7 +899,7 @@ function buildAccountRow(acc, platforms, isFavorite, isCollapsed) {
       try {
         const res = await api(`/api/accounts/${acc.id}/sync${full ? "?full=true" : ""}`, { method: "POST" });
         statusEl.className = "account-status ok";
-        statusEl.textContent = `${res.inserted} neue Trades importiert (${res.parsed} gefunden).`;
+        statusEl.textContent = `${res.inserted} neue Trades importiert (${res.parsed} gefunden).` + riskFilledNote(res.risk_filled);
         await renderAccountFilter();
       } catch (err) {
         statusEl.className = "account-status err";

@@ -65,6 +65,10 @@ export function fmtSigned(n, decimals = 2) {
   const s = fmtNum(Math.abs(n), decimals);
   return (n < 0 ? "-" : "") + s;
 }
+// Zusatz fuer Sync-/Import-Meldungen: wie viele Trades ihr Risiko per Standard-SL bekamen
+export function riskFilledNote(n, verb = "ergänzt") {
+  return n ? ` ${n} Trade${n === 1 ? "" : "s"} mit Standard-SL ${verb}.` : "";
+}
 export function fmtTime(iso) {
   const d = new Date(iso);
   return d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });

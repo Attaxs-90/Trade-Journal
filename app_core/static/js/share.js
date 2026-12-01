@@ -9,7 +9,7 @@ import { mountView, setActiveNav } from './overview.js';
 import { fmtDuration } from './settings.js';
 import { getStrategies, renderTradeStrategyPanel } from './strategies.js';
 import { closeTagPopover, renderTradeTagCell, tagChipHtml } from './tags.js';
-import { tradeRMultiple } from './trades.js';
+import { saveTradeRisk, tradeRMultiple } from './trades.js';
 
 /* ---------- Trade teilen (Canvas-Karte) ----------
    Rendert einen Trade als Bild-Karte (Instrument, Richtung, Netto-$ oder
@@ -337,6 +337,17 @@ const DAY_TRADE_FIELDS = [
   { key: "exit_type", label: "Exit-Typ", render: (t) => t.exit_type || "–" },
   { key: "points", label: "Punkte", render: (t) => `<span class="${cls(t.points)}">${fmtSigned(t.points, 2)}</span>` },
   { key: "net_usd", label: "Netto $", render: (t) => `<span class="${cls(t.net_usd)}">${fmtSigned(t.net_usd)} $</span>` },
+  { key: "risk", label: "Risiko $", render: (t) => {
+    const r = tradeRMultiple(t);
+    return `${t.risk_auto ? '<span class="day-risk-auto" title="Aus dem SL des Kontos bzw. Tages gerechnet – Feld leeren setzt zurück">auto</span>' : ""}`
+      + `<input type="number" class="trade-risk-input day-risk-input" step="0.01" min="0" placeholder="–" value="${t.risk_usd ?? ""}">`
+      + `<span class="day-risk-r ${r === null ? "" : cls(r)}">${r === null ? "–" : fmtSigned(r, 2) + "R"}</span>`;
+  } },
+  { key: "day_sl", label: "SL dieses Tages (Pkt)", render: (t, ctx) => {
+    if (t.account_id == null) return "–";
+    const s = ctx.sl[t.account_id] || {};
+    return `<input type="number" class="trade-risk-input day-sl-input" step="0.25" min="0" title="Leer = Standard-SL des Kontos (${s.default ?? "keiner"})" placeholder="${s.default ?? "–"}" value="${s.day ?? ""}">`;
+  } },
   { key: "cumulative", label: "Kumuliert", render: (t, ctx) => `<span class="${ctx.cumClass}">${fmtSigned(ctx.cumVal)} $</span> ${ctx.hiLoBadge}` },
   { key: "tags", label: "Tags", render: null },
 ];
@@ -346,7 +357,10 @@ function loadDayTradeFieldOrder() {
   const saved = readStoredArray("dayTradeFieldOrder");
   if (!Array.isArray(saved)) return [...DAY_TRADE_FIELD_KEYS];
   const known = saved.filter(k => DAY_TRADE_FIELD_KEYS.includes(k));
-  for (const k of DAY_TRADE_FIELD_KEYS) if (!known.includes(k)) known.push(k);
+  // Neue Felder hinter ihrem Vorgaenger aus der Standardliste einsortieren statt ans Ende
+  DAY_TRADE_FIELD_KEYS.forEach((k, idx) => {
+    if (!known.includes(k)) known.splice(idx ? known.indexOf(DAY_TRADE_FIELD_KEYS[idx - 1]) + 1 : 0, 0, k);
+  });
   return known;
 }
 function saveDayTradeFieldOrder(order) {
@@ -457,6 +471,14 @@ export async function populateDay(container, day, opts = {}) {
       });
     }
 
+    function updateRowR(j) {
+      const span = listEl && listEl.querySelector(`.day-trade-row[data-index="${j}"] .day-trade-row-r`);
+      if (!span) return;
+      const r = tradeRMultiple(data.trades[j]);
+      span.className = `day-trade-row-r ${r === null ? "muted" : cls(r)}`;
+      span.textContent = r === null ? "–" : fmtSigned(r, 1) + "R";
+    }
+
     function renderCard() {
       const t = data.trades[activeIndex];
       const i = activeIndex;
@@ -464,7 +486,7 @@ export async function populateDay(container, day, opts = {}) {
       closeTagPopover();  // gehoert sonst noch zum vorherigen Trade
       const cumClass = i === highIdx ? "cum-high" : (i === lowIdx ? "cum-low" : "");
       const hiLoBadge = i === highIdx ? '<span class="badge-tag">← Tageshoch</span>' : (i === lowIdx ? '<span class="badge-tag">← Tagestief</span>' : "");
-      const ctx = { accountNames, cumVal: cumVals[i], cumClass, hiLoBadge };
+      const ctx = { accountNames, cumVal: cumVals[i], cumClass, hiLoBadge, sl: data.sl_settings || {} };
 
       container.querySelector(".day-trade-index").textContent = `Trade ${i + 1} von ${data.trades.length}`;
       container.querySelector(".day-trade-prev").disabled = i === 0;
@@ -479,6 +501,33 @@ export async function populateDay(container, day, opts = {}) {
       }).join("");
       const tagCell = fieldsEl.querySelector(".day-trade-tag-cell");
       if (tagCell) renderTradeTagCell(tagCell, t);
+      const riskInput = fieldsEl.querySelector(".day-risk-input");
+      if (riskInput) riskInput.onchange = async () => {
+        const v = parseFloat(riskInput.value);
+        t.risk_usd = v > 0 ? v : null;
+        Object.assign(t, await saveTradeRisk(t));
+        updateRowR(i);
+        renderCard();
+        opts.onRiskChanged?.();
+      };
+      const slInput = fieldsEl.querySelector(".day-sl-input");
+      if (slInput) slInput.onchange = async () => {
+        const v = parseFloat(slInput.value);
+        await api(`/api/accounts/${t.account_id}/day-sl/${day}`, {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sl_points: v > 0 ? v : null }),
+        });
+        // Betrifft alle Trades des Kontos an diesem Tag - Risiko neu holen
+        const fresh = await api(withFilter(`/api/days/${day}`));
+        const byId = new Map(fresh.trades.map(x => [x.id, x]));
+        data.trades.forEach((x, j) => {
+          const f = byId.get(x.id);
+          if (f) { x.risk_usd = f.risk_usd; x.risk_auto = f.risk_auto; updateRowR(j); }
+        });
+        data.sl_settings = fresh.sl_settings;
+        renderCard();
+        opts.onRiskChanged?.();
+      };
       // Dieselbe Komponente wie auf der Trade-Seite, nur kompakt - so laesst
       // sich ein ganzer Handelstag ueber die Pfeile durchgehen und bewerten,
       // ohne je die Seite zu wechseln.

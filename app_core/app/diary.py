@@ -1,9 +1,10 @@
 """Tagebuch im OneNote-Aufbau: Abschnitte (Monate) und Seitenbaum Monat -> KW -> Tag.
 
-Eine KW gehoert zu dem Monat, in dem ihr Donnerstag liegt (ISO-Regel) - genau
-so ist das OneNote-Tagebuch des Nutzers aufgebaut (KW 40/2026 mit 28.09.-02.10.
-steht unter Oktober, KW 36 mit 31.08. unter September). Damit liegt jede KW in
-genau einem Monat und kein Tag erscheint doppelt.
+Jeder Tag steht in seinem Kalendermonat (Nutzerwunsch, frueher Donnerstag-Regel
+wie im OneNote-Tagebuch). Eine KW ueber einen Monatswechsel erscheint deshalb in
+beiden Monaten, jeweils nur mit deren Tagen und Summe. Die KW-Seite selbst
+(Journal-Eintrag) gehoert beim Loeschen eines Monats weiter zum Monat ihres
+Donnerstags (_month_weeks), damit sie nur einmal zugeordnet ist.
 
 Ergebnisse werden je Tag in einem Durchlauf in $, Punkten und R gerechnet; R nur
 aus Trades mit hinterlegtem Risiko (r_complete sagt, ob das fuer alle galt)."""
@@ -50,6 +51,11 @@ def _month_weeks(year: int, month: int) -> list[tuple[int, int, date]]:
         weeks.append((iso_year, iso_week, d - timedelta(days=3)))
         d += timedelta(days=7)
     return weeks
+
+
+def _month_bounds(year: int, month: int) -> tuple[date, date]:
+    first = date(year, month, 1)
+    return first, date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
 
 
 def _empty_stats() -> dict:
@@ -158,7 +164,7 @@ def add_year(year: int | None = None) -> int:
 def _month_refs(month: str) -> tuple[str, str, list[tuple[str, str]]]:
     """Tagesbereich und KW-/Monats-/Review-Schluessel, die zu einem Monat gehoeren."""
     weeks = _month_weeks(int(month[:4]), int(month[5:7]))
-    start, end = weeks[0][2], weeks[-1][2] + timedelta(days=6)
+    start, end = _month_bounds(int(month[:4]), int(month[5:7]))
     refs = [("week", f"{iy:04d}-W{iw:02d}") for iy, iw, _ in weeks] + [("month", month), ("review", month)]
     return str(start), str(end), refs
 
@@ -201,9 +207,14 @@ def build_sections(account_keys=None, tag_keys=None, tag_logic="or", strategy_ke
 
 def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_logic="or",
                 strategy_keys=None) -> dict:
-    weeks = _month_weeks(year, month)
-    start = weeks[0][2]
-    end = weeks[-1][2] + timedelta(days=6)
+    start, end = _month_bounds(year, month)
+    # Alle KWs, die den Monat beruehren (auch geteilte am Monatswechsel)
+    weeks = []
+    monday = start - timedelta(days=start.weekday())
+    while monday <= end:
+        iy, iw, _ = monday.isocalendar()
+        weeks.append((iy, iw, monday))
+        monday += timedelta(days=7)
     month_ref = f"{year:04d}-{month:02d}"
     week_refs = [f"{iy:04d}-W{iw:02d}" for iy, iw, _ in weeks]
 
@@ -233,6 +244,8 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
         days = []
         for i in range(7):
             d = monday + timedelta(days=i)
+            if d.month != month:
+                continue  # Teil der KW im Nachbarmonat
             key = str(d)
             st = by_day.get(key)
             entry = meta.get(("day", key))
@@ -250,6 +263,8 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
                 media=media_days.get(key),
             ))
         _merge(month_stats, week_stats)
+        if not days and (monday + timedelta(days=3)).month != month:
+            continue  # nur leeres Wochenende des Nachbarmonats beruehrt
         w_entry = meta.get(("week", ref))
         out_weeks.append(dict(
             ref=ref, iso_year=iy, iso_week=iw, monday=str(monday), sunday=str(monday + timedelta(days=6)),

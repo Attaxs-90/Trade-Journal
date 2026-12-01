@@ -482,6 +482,16 @@ MIGRATIONS: list[str] = [
     # dazu ein optionaler Grund aus MISSED_REASONS.
     "ALTER TABLE journal_entries ADD COLUMN missed_setup INTEGER",       # -> Version 52
     "ALTER TABLE journal_entries ADD COLUMN missed_reason TEXT",         # -> Version 53
+    # Auto-Risiko aus Standard-SL (siehe apply_default_risk): Standard je Konto,
+    # Abweichung je Konto+Tag, risk_auto = 1 markiert von der App gerechnete Werte.
+    "ALTER TABLE broker_accounts ADD COLUMN default_sl_points REAL",     # -> Version 54
+    "ALTER TABLE trades ADD COLUMN risk_auto INTEGER NOT NULL DEFAULT 0",  # -> Version 55
+    """CREATE TABLE IF NOT EXISTS day_sl_points (
+        account_id INTEGER NOT NULL,
+        day TEXT NOT NULL,
+        sl_points REAL NOT NULL,
+        PRIMARY KEY (account_id, day)
+    )""",                                                                # -> Version 56
 ]
 
 # Gruende fuer ein nicht genommenes Setup: Schluessel -> Anzeigename. Die
@@ -672,10 +682,11 @@ def insert_trades(trades: list[dict], source: str = "import", account_id: int | 
                         row,
                     )
                 if row["risk_usd"] is not None:
+                    # Echter SL aus dem Broker schlaegt den Standard-SL
                     conn.execute(
-                        """UPDATE trades SET risk_usd = :risk_usd
+                        """UPDATE trades SET risk_usd = :risk_usd, risk_auto = 0
                            WHERE entry_order_id = :entry_order_id AND exit_order_id = :exit_order_id
-                           AND risk_usd IS NULL""",
+                           AND (risk_usd IS NULL OR risk_auto = 1)""",
                         row,
                     )
     return inserted
@@ -686,7 +697,7 @@ def list_accounts(include_archived: bool = False) -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, name, platform, login, server, last_sync, starting_balance, synced_balance, sync_path, archived, "
-            "daily_loss_limit, max_loss_limit "
+            "daily_loss_limit, max_loss_limit, default_sl_points "
             f"FROM broker_accounts {where} ORDER BY name"
         ).fetchall()
     return [dict(r) for r in rows]
@@ -730,14 +741,85 @@ def update_account_connection(account_id: int, login: str, sync_path: str):
         )
 
 
-def set_account_limits(account_id: int, daily_loss_limit: float | None, max_loss_limit: float | None):
+def set_account_limits(account_id: int, daily_loss_limit: float | None, max_loss_limit: float | None,
+                       default_sl_points: float | None = None) -> int:
     """Prop-Firm-Limits in $ (z. B. FTMO: Tagesverlust 5 %, Gesamtverlust 10 %
-    vom Startkapital). None = kein Limit."""
+    vom Startkapital) und Standard-SL in Punkten. None = kein Limit/Standard.
+    Gibt zurueck, wie viele Trades apply_default_risk() dabei geaendert hat."""
     with get_conn() as conn:
         conn.execute(
-            "UPDATE broker_accounts SET daily_loss_limit = ?, max_loss_limit = ? WHERE id = ?",
-            (daily_loss_limit, max_loss_limit, account_id),
+            "UPDATE broker_accounts SET daily_loss_limit = ?, max_loss_limit = ?, default_sl_points = ? WHERE id = ?",
+            (daily_loss_limit, max_loss_limit, default_sl_points, account_id),
         )
+        return apply_default_risk(account_id)
+
+
+def set_day_sl(account_id: int, day: str, sl_points: float | None) -> int:
+    """Abweichender SL eines Tages fuer ein Konto (None = wieder Standard)."""
+    with get_conn() as conn:
+        if sl_points is None:
+            conn.execute("DELETE FROM day_sl_points WHERE account_id = ? AND day = ?", (account_id, day))
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO day_sl_points (account_id, day, sl_points) VALUES (?, ?, ?)",
+                (account_id, day, sl_points),
+            )
+        return apply_default_risk(account_id)
+
+
+def day_sl_settings(day: str, account_ids: set[int]) -> dict[int, dict]:
+    """Standard- und Tages-SL je Konto fuer die Tagesansicht."""
+    if not account_ids:
+        return {}
+    marks = ",".join("?" * len(account_ids))
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""SELECT b.id, b.default_sl_points, d.sl_points AS day_sl_points
+                FROM broker_accounts b
+                LEFT JOIN day_sl_points d ON d.account_id = b.id AND d.day = ?
+                WHERE b.id IN ({marks})""",
+            (day, *account_ids),
+        ).fetchall()
+    return {r["id"]: {"default": r["default_sl_points"], "day": r["day_sl_points"]} for r in rows}
+
+
+def apply_default_risk(account_id: int) -> int:
+    """Rechnet risk_usd = SL-Punkte x $/Punkt x Kontrakte fuer Trades des Kontos,
+    die kein Risiko haben oder deren Risiko die App selbst gesetzt hat
+    (risk_auto = 1). SL = Tages-SL, sonst Standard-SL des Kontos; ohne beides
+    werden nur die automatischen Werte wieder entfernt. Manuell eingetragene
+    und aus dem Broker-SL stammende Werte bleiben unberuehrt. $/Punkt je
+    Kontrakt kommt aus den Trades selbst (|gross/points|/volume), fuer
+    Breakeven-Trades (points = 0) aus anderen Trades desselben Instruments.
+    Gibt die Zahl geaenderter Trades zurueck."""
+    with get_conn() as conn:
+        acc = conn.execute("SELECT default_sl_points FROM broker_accounts WHERE id = ?", (account_id,)).fetchone()
+        if acc is None:
+            return 0
+        day_sl = {r["day"]: r["sl_points"] for r in conn.execute(
+            "SELECT day, sl_points FROM day_sl_points WHERE account_id = ?", (account_id,))}
+        trades = conn.execute(
+            "SELECT id, day, instrument, points, gross_usd, volume, risk_usd, risk_auto FROM trades WHERE account_id = ?",
+            (account_id,),
+        ).fetchall()
+        point_value: dict[str, float] = {}
+        for t in trades:
+            if t["points"] and t["instrument"] not in point_value:
+                point_value[t["instrument"]] = abs(t["gross_usd"] / t["points"]) / (t["volume"] or 1)
+        updates = []
+        for t in trades:
+            if t["risk_usd"] is not None and not t["risk_auto"]:
+                continue
+            sl = day_sl.get(t["day"], acc["default_sl_points"])
+            pv = point_value.get(t["instrument"])
+            if sl and pv:
+                new, auto = round(sl * pv * (t["volume"] or 1), 2), 1
+            else:
+                new, auto = None, 0
+            if new != t["risk_usd"]:
+                updates.append((new, auto, t["id"]))
+        conn.executemany("UPDATE trades SET risk_usd = ?, risk_auto = ? WHERE id = ?", updates)
+    return len(updates)
 
 
 def set_synced_balance(account_id: int, balance: float):
@@ -1365,9 +1447,14 @@ def update_trade_notes(trade_id: int, notes: str):
 def update_trade_risk(trade_id: int, risk_usd: float | None):
     """Manuelles Ueberschreiben/Nachtragen des Risikos (Basis fuer R-Multiple,
     siehe Share-Karte) - z.B. wenn der MT5-Sync keinen Stop-Loss ermitteln
-    konnte oder der Trade per CSV importiert wurde."""
+    konnte oder der Trade per CSV importiert wurde. Leeren setzt den Trade
+    zurueck auf den Standard-SL seines Kontos (falls einer hinterlegt ist)."""
     with get_conn() as conn:
-        conn.execute("UPDATE trades SET risk_usd = ? WHERE id = ?", (risk_usd, trade_id))
+        conn.execute("UPDATE trades SET risk_usd = ?, risk_auto = 0 WHERE id = ?", (risk_usd, trade_id))
+        if risk_usd is None:
+            row = conn.execute("SELECT account_id FROM trades WHERE id = ?", (trade_id,)).fetchone()
+            if row and row["account_id"] is not None:
+                apply_default_risk(row["account_id"])
 
 
 def add_image(day: str, trade_id: int | None, filename: str, thumb_filename: str) -> int:
@@ -1755,12 +1842,6 @@ def journal_meta(start_day: str, end_day: str, period_refs: list[tuple[str, str]
                                                   has_content=bool(r["has_content"])) for r in rows}
 
 
-# Monat eines Tages im Tagebuch = Monat des Donnerstags seiner ISO-Woche (siehe
-# app/diary.py) - sonst zeigte die Abschnittsleiste fuer "September" eine
-# andere Summe als dessen Seitenliste (KW 40 mit 28.-30.09. gehoert zu Oktober).
-_DIARY_MONTH_SQL = "substr(date({col}, printf('%+d days', 3 - ((CAST(strftime('%w', {col}) AS INTEGER) + 6) % 7))), 1, 7)"
-
-
 def diary_month_totals(account_keys: list[str] | None = None, tag_keys: list[str] | None = None,
                        tag_logic: str = "or", strategy_keys: list[str] | None = None) -> dict[str, dict]:
     """Monat -> Kennzahlen fuer die Abschnittsleiste des Tagebuchs, ein Query
@@ -1768,9 +1849,10 @@ def diary_month_totals(account_keys: list[str] | None = None, tag_keys: list[str
     r_trades sagt, wie viele das waren (fuer "R unvollstaendig")."""
     clause, params = _trade_filters(account_keys, tag_keys, tag_logic, strategy_keys)
     where = f"WHERE {clause}" if clause else ""
+    # Monat = Kalendermonat, wie die Seitenliste (app/diary.py)
     with get_conn() as conn:
         rows = conn.execute(
-            f"""SELECT {_DIARY_MONTH_SQL.format(col="day")} AS month, COUNT(*) AS trades,
+            f"""SELECT substr(day, 1, 7) AS month, COUNT(*) AS trades,
                        ROUND(SUM(net_usd), 2) AS net, ROUND(SUM(points), 2) AS points,
                        SUM(CASE WHEN risk_usd > 0 THEN net_usd / risk_usd END) AS r_sum,
                        SUM(CASE WHEN risk_usd > 0 THEN 1 ELSE 0 END) AS r_trades
@@ -1778,8 +1860,7 @@ def diary_month_totals(account_keys: list[str] | None = None, tag_keys: list[str
             params,
         ).fetchall()
         entry_rows = conn.execute(
-            f"""SELECT CASE WHEN entry_type = 'day' THEN {_DIARY_MONTH_SQL.format(col="ref_key")}
-                            ELSE substr(ref_key, 1, 7) END AS month, COUNT(*) AS entries
+            """SELECT substr(ref_key, 1, 7) AS month, COUNT(*) AS entries
                FROM journal_entries WHERE entry_type IN ('day', 'month', 'review') GROUP BY month"""
         ).fetchall()
     out = {r["month"]: dict(r) for r in rows}

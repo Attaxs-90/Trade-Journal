@@ -1,8 +1,8 @@
 /* OneNote-Aufbau: Abschnitte (Sidebar) -> Seitenliste -> Seite.
 
    Tagebuch: Jahr -> Monat (Abschnitt) -> Monatsseite/Review/KW -> Tage.
-   Eine KW gehoert zum Monat ihres Donnerstags (siehe app/diary.py), deshalb
-   rechnet monthForDay() den Monat ueber den Donnerstag der Woche aus.
+   Tage stehen in ihrem Kalendermonat, eine KW am Monatswechsel erscheint in
+   beiden Monaten (siehe app/diary.py und monthForTarget()).
    Notizbuecher: Ordner = Abschnitt(sgruppe), Notizen = Seiten.
 
    Die Seiten selbst nutzen die vorhandenen Bausteine: populateDay() (Trades,
@@ -57,9 +57,7 @@ function isoWeekday(d) { return d.getDay() === 0 ? 7 : d.getDay(); }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
 
 function monthForDay(day) {
-  const d = parseDay(day);
-  const thu = addDays(d, 4 - isoWeekday(d));
-  return `${thu.getFullYear()}-${pad(thu.getMonth() + 1)}`;
+  return day.slice(0, 7);
 }
 function isoWeekMonday(ref) {
   const [y, w] = ref.split("-W").map(Number);
@@ -68,9 +66,20 @@ function isoWeekMonday(ref) {
 }
 function monthForTarget(t) {
   if (t.type === "day") return monthForDay(t.ref);
-  if (t.type === "week") return monthForDay(isoDate(isoWeekMonday(t.ref)));
+  if (t.type === "week") {
+    // Geteilte KW am Monatswechsel: im gerade offenen Monat bleiben, sonst Monat des Donnerstags
+    const monday = isoWeekMonday(t.ref);
+    const months = [monthForDay(isoDate(monday)), monthForDay(isoDate(addDays(monday, 6)))];
+    return months.includes(P.month) ? P.month : monthForDay(isoDate(addDays(monday, 3)));
+  }
   return t.ref;
 }
+
+// Eingeklappte KWs der Seitenliste (Wochen-Refs wie "2026-W45")
+const collapsedWeeks = (() => {
+  try { return new Set(JSON.parse(localStorage.getItem("diaryCollapsedWeeks") || "[]")); }
+  catch { return new Set(); }
+})();
 function shortDate(day) { return `${day.slice(8, 10)}.${day.slice(5, 7)}.`; }
 function monthName(ref) { return MONTH_NAMES[Number(ref.slice(5, 7)) - 1]; }
 
@@ -428,7 +437,13 @@ function renderDiaryList() {
   let html = pageItem("month", d.month, 1, monthName(d.month), d.month_page.title || "Monatsziel", d.stats, { hasEntry: d.month_page.has_entry, media: d.month_page.media })
     + pageItem("review", d.month, 2, "Review", d.review_page.title, null, { hasEntry: d.review_page.has_entry, media: d.review_page.media });
   for (const w of d.weeks) {
-    html += pageItem("week", w.ref, 1, `KW ${w.iso_week}`, w.title, w.stats, { hasEntry: w.has_entry, today: w.is_current, media: w.media });
+    const collapsed = collapsedWeeks.has(w.ref);
+    html += `<div class="pi-week-row">
+        <button type="button" class="pi-week-toggle${collapsed ? " collapsed" : ""}" data-week="${escapeHtml(w.ref)}"
+          aria-expanded="${!collapsed}" title="KW ${w.iso_week} ${collapsed ? "aufklappen" : "einklappen"}">▾</button>
+        ${pageItem("week", w.ref, 1, `KW ${w.iso_week}`, w.title, w.stats, { hasEntry: w.has_entry, today: w.is_current, media: w.media })}
+      </div>`;
+    if (collapsed) continue;
     for (const day of w.days) {
       html += pageItem("day", day.date, 2, `${shortDate(day.date)} ${day.weekday}`, day.title || (day.stats.trades ? "" : (day.is_future ? "" : "")),
         day.stats, { hasEntry: day.has_entry, today: day.is_today, future: day.is_future, news: day.news,
@@ -437,6 +452,15 @@ function renderDiaryList() {
   }
   list.innerHTML = html;
   wireList(list);
+  list.querySelectorAll(".pi-week-toggle").forEach(btn => {
+    btn.onclick = () => {
+      const ref = btn.dataset.week;
+      if (collapsedWeeks.has(ref)) collapsedWeeks.delete(ref); else collapsedWeeks.add(ref);
+      writeStored("diaryCollapsedWeeks", [...collapsedWeeks]);
+      renderDiaryList();
+      markListActive();
+    };
+  });
   document.getElementById("page-list-actions").innerHTML = "";
 }
 
@@ -505,13 +529,14 @@ function markListActive() {
 /* Nach dem Speichern: Titel/Markierungen der Liste nachziehen, ohne die
    Seite neu aufzubauen (der Editor bleibt samt Cursor stehen). */
 let softTimer = null;
-function softRefreshList() {
+function softRefreshList(after) {
   clearTimeout(softTimer);
   softTimer = setTimeout(async () => {
     if (P.kind !== "diary" || !P.month) return;
     P.monthData = await api(withFilter(`/api/diary/${P.month.slice(0, 4)}/${Number(P.month.slice(5, 7))}`));
     renderDiaryList();
     markListActive();
+    if (typeof after === "function") after();
   }, 300);
 }
 
@@ -556,8 +581,7 @@ function wirePageDelete(canvas) {
   if (btn) btn.onclick = () => canvas.querySelector(".journal-delete-btn")?.click();
 }
 
-async function renderDayPage(canvas, day) {
-  canvas.appendChild(document.getElementById("tpl-page-day").content.cloneNode(true));
+function renderDayMeta(canvas, day) {
   const info = findDay(day);
   const d = parseDay(day);
   const long = d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -568,8 +592,17 @@ async function renderDayPage(canvas, day) {
     + (res.text ? `<span class="page-res ${res.cls}">${res.text}</span>` : "")
     + (cum.text ? `<span class="page-cum" title="Monat bis hier">Monat ${cum.text}</span>` : "")
     + (info?.news || []).map(n => `<span class="pi-news" title="${escapeHtml(n.title)}">${escapeHtml(n.label)}</span>`).join("");
+}
+
+async function renderDayPage(canvas, day) {
+  canvas.appendChild(document.getElementById("tpl-page-day").content.cloneNode(true));
+  renderDayMeta(canvas, day);
   const titleInput = canvas.querySelector(".page-title-input");
-  const data = await populateDay(canvas, day, { journal: { defaultFor: "day", titleInput, onSaved: softRefreshList } });
+  const data = await populateDay(canvas, day, {
+    journal: { defaultFor: "day", titleInput, onSaved: softRefreshList },
+    // Risiko/Tages-SL geaendert -> R in Liste und Kopfzeile nachziehen
+    onRiskChanged: () => softRefreshList(() => renderDayMeta(canvas, day)),
+  });
   canvas.querySelector(".page-trades").hidden = !data.trades.length;
   wirePageDelete(canvas);
   renderMediaSection(canvas.querySelector(".page-media"), "day", day);

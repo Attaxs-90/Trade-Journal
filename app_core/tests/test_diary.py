@@ -12,38 +12,45 @@ class DiaryMonthTest(unittest.TestCase):
     def setUp(self):
         temp_db()
         insert([
-            make_trade(1, day="2026-09-28", net=-100, risk=50),   # KW 40 -> Oktober
+            make_trade(1, day="2026-09-28", net=-100, risk=50),   # KW 40, aber September
             make_trade(2, day="2026-09-28", net=50),               # ohne Risiko
             make_trade(3, day="2026-10-05", net=200, risk=100),
-            make_trade(4, day="2026-09-21", net=10, risk=10),      # KW 39 -> September
+            make_trade(4, day="2026-09-21", net=10, risk=10),
         ])
 
-    def test_kw_gehoert_zum_monat_ihres_donnerstags(self):
-        m = diary.build_month(2026, 10)
-        self.assertEqual(m["weeks"][0]["ref"], "2026-W40")
-        self.assertEqual(m["weeks"][0]["days"][0]["date"], "2026-09-28")
-        self.assertNotIn("2026-W39", [w["ref"] for w in m["weeks"]])
+    def test_tage_im_kalendermonat_kw_geteilt(self):
+        sep, oct_ = diary.build_month(2026, 9), diary.build_month(2026, 10)
+        self.assertEqual(sep["weeks"][-1]["ref"], "2026-W40")
+        self.assertEqual([d["date"] for d in sep["weeks"][-1]["days"]], ["2026-09-28", "2026-09-29", "2026-09-30"])
+        self.assertEqual(oct_["weeks"][0]["ref"], "2026-W40")
+        self.assertEqual(oct_["weeks"][0]["days"][0]["date"], "2026-10-01")
+        self.assertEqual((sep["stats"]["trades"], oct_["stats"]["trades"]), (3, 1))
 
     def test_ergebnisse_in_dollar_und_r(self):
-        m = diary.build_month(2026, 10)
-        day = m["weeks"][0]["days"][0]
+        w40 = diary.build_month(2026, 9)["weeks"][-1]
+        day = w40["days"][0]
         self.assertEqual(day["stats"]["net"], -50.0)
         self.assertEqual(day["stats"]["r"], -2.0)            # nur der Trade mit Risiko
         self.assertFalse(day["stats"]["r_complete"])
-        self.assertEqual(m["stats"]["trades"], 3)
-        self.assertEqual(m["weeks"][1]["days"][0]["cum"]["net"], 150.0)
+        self.assertEqual(w40["stats"]["net"], -50.0)        # KW-Summe nur aus Tagen dieses Monats
+        self.assertEqual(day["cum"]["net"], -40.0)
 
     def test_wochenende_nur_mit_inhalt(self):
         m = diary.build_month(2026, 10)
-        self.assertEqual([d["weekday"] for d in m["weeks"][0]["days"]], ["Mo", "Di", "Mi", "Do", "Fr"])
+        self.assertEqual([d["weekday"] for d in m["weeks"][0]["days"]], ["Do", "Fr"])
         db.upsert_journal_entry("day", "2026-10-03", title="Wochenende", content_html="<p>x</p>", plain_text="x")
         m = diary.build_month(2026, 10)
         self.assertIn("Sa", [d["weekday"] for d in m["weeks"][0]["days"]])
 
+    def test_kw_nur_mit_leerem_wochenende_entfaellt(self):
+        # 01.08.2026 ist ein Samstag - KW 31 beruehrt August nur mit leerem Wochenende
+        self.assertEqual(diary.build_month(2026, 8)["weeks"][0]["monday"], "2026-08-03")
+
     def test_abschnitte_rechnen_wie_seitenliste(self):
         sections = {s["month"]: s for s in diary.build_sections()["months"]}
-        self.assertEqual(sections["2026-10"]["net"], diary.build_month(2026, 10)["stats"]["net"])
-        self.assertEqual(sections["2026-09"]["net"], 10.0)
+        for m in (9, 10):
+            self.assertEqual(sections[f"2026-{m:02d}"]["net"], diary.build_month(2026, m)["stats"]["net"])
+        self.assertEqual(sections["2026-09"]["net"], -40.0)
 
     def test_monat_im_voraus_anlegen(self):
         before = diary.build_sections()["months"][-1]["month"]
@@ -61,14 +68,15 @@ class DiaryMonthTest(unittest.TestCase):
         self.assertTrue(jan["weeks"])                         # KWs samt Tagen stehen bereit
 
     def test_monat_loeschen_entfernt_eintraege_nicht_trades(self):
-        db.upsert_journal_entry("day", "2026-09-28", content_html="<p>x</p>", plain_text="x")   # KW 40 -> Oktober
+        db.upsert_journal_entry("day", "2026-10-01", content_html="<p>x</p>", plain_text="x")
+        db.upsert_journal_entry("week", "2026-W40", content_html="<p>w</p>", plain_text="w")   # Donnerstag 01.10. -> Oktober
         db.upsert_journal_entry("month", "2026-10", content_html="<p>Ziel</p>", plain_text="Ziel")
-        db.upsert_journal_entry("day", "2026-09-21", content_html="<p>y</p>", plain_text="y")   # September bleibt
-        self.assertEqual(diary.delete_months(["2026-10"], dry_run=True), 2)
-        self.assertEqual(diary.delete_months(["2026-10"]), 2)
+        db.upsert_journal_entry("day", "2026-09-28", content_html="<p>y</p>", plain_text="y")   # September bleibt
+        self.assertEqual(diary.delete_months(["2026-10"], dry_run=True), 3)
+        self.assertEqual(diary.delete_months(["2026-10"]), 3)
         self.assertNotIn("2026-10", [m["month"] for m in diary.build_sections()["months"]])
         self.assertIsNone(db.get_journal_entry("month", "2026-10"))
-        self.assertIsNotNone(db.get_journal_entry("day", "2026-09-21"))
+        self.assertIsNotNone(db.get_journal_entry("day", "2026-09-28"))
         self.assertEqual(len(db.get_trades_in_range("2026-09-28", "2026-10-05")), 3)
         diary.add_year(2026)                                  # wieder anlegen macht ihn sichtbar
         self.assertIn("2026-10", [m["month"] for m in diary.build_sections()["months"]])
