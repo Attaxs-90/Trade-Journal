@@ -3125,3 +3125,9 @@ html[data-sidebar="collapsed"] .app .sections-head { display: none; }
 .journal-reader-text.ql-editor { padding: 0; height: auto; overflow: visible; font-size: 14px; line-height: 1.6; color: var(--text); }
 /* "Nur Text": Bilder bleiben auf der Seite, hier zaehlt der Text */
 .journal-reader-text img { display: none; }
+
+/* KW-Zeile im Tagebuch nach Wochenergebnis: Farbkante links, Ton laeuft nach
+   rechts aus; --wk-tint (pages.js, weekTint) skaliert mit der Groesse. */
+.page-item.wk-pos:not(.active) { border-left-color: var(--green); background: linear-gradient(90deg, color-mix(in srgb, var(--green) var(--wk-tint, 12%), transparent), transparent 85%); }
+.page-item.wk-neg:not(.active) { border-left-color: var(--red); background: linear-gradient(90deg, color-mix(in srgb, var(--red) var(--wk-tint, 12%), transparent), transparent 85%); }
+.page-item.wk-pos:not(.active):hover, .page-item.wk-neg:not(.active):hover { background-color: var(--bg-hover); }

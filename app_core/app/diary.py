@@ -263,7 +263,8 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
                 rating=entry["rating"] if entry else None,
                 news=news.get(key, []), is_today=key == today, is_future=key > today,
                 media=media_days.get(key),
-                # Pflicht-Fazit fehlt: nur Handelstage ab Einfuehrung, nicht in der Zukunft
+                # Pflicht-Fazit: nur Handelstage ab Einfuehrung, nicht in der Zukunft
+                review_due=bool(st) and review_since <= key <= today,
                 needs_review=bool(st) and key not in reviewed and review_since <= key <= today,
             ))
         _merge(month_stats, week_stats)

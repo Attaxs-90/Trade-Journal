@@ -100,6 +100,21 @@ function fmtResult(st) {
   if (unit === "pts") return { text: signed(st.points, 1) + " Pkt", cls: cls(st.points), title: "" };
   return { text: signed(st.net, Math.abs(st.net) >= 1000 ? 0 : 2) + " $", cls: cls(st.net), title: "" };
 }
+/* Wochenergebnis in der gewaehlten Einheit (fuer die Einfaerbung der KW-Zeile). */
+function unitValue(st) {
+  if (!st || !st.trades) return 0;
+  if (unit === "r") return st.r || 0;
+  return unit === "pts" ? st.points : st.net;
+}
+/* Farbkante + auslaufender Schimmer an der KW-Zeile: Farbe nach Vorzeichen,
+   Staerke nach Groesse im Vergleich zur staerksten Woche des Monats. */
+function weekTint(st, maxAbs) {
+  const v = unitValue(st);
+  if (!v || !maxAbs) return { cls: "", style: "" };
+  const pct = Math.round(8 + 20 * Math.min(1, Math.abs(v) / maxAbs));
+  return { cls: v > 0 ? "wk-pos" : "wk-neg", style: `--wk-tint:${pct}%` };
+}
+
 function resultHtml(st, extraClass = "") {
   const r = fmtResult(st);
   return r.text ? `<span class="pi-res ${r.cls} ${extraClass}"${r.title ? ` title="${r.title}"` : ""}>${r.text}</span>` : "";
@@ -417,10 +432,11 @@ function pageItem(type, ref, level, name, title, st, extra = {}) {
   if (extra.today) classes.push("is-today");
   if (extra.future) classes.push("is-future");
   if (!extra.hasEntry) classes.push("no-entry");
+  if (extra.tint?.cls) classes.push(extra.tint.cls);
   const news = (extra.news || []).map(n => `<span class="pi-news" title="${escapeHtml(n.title)}">${escapeHtml(n.label)}</span>`).join("")
     + (extra.needsReview ? `<span class="pi-review-missing" title="Tagesfazit fehlt">Fazit fehlt</span>` : "")
     + (extra.media ? `<span class="pi-media" title="${extra.media} Aufzeichnung${extra.media === 1 ? "" : "en"}/Datei${extra.media === 1 ? "" : "en"}">${ICON_VIDEO_SMALL}</span>` : "");
-  return `<button type="button" class="${classes.join(" ")}" data-type="${type}" data-ref="${escapeHtml(ref)}">
+  return `<button type="button" class="${classes.join(" ")}" data-type="${type}" data-ref="${escapeHtml(ref)}"${extra.tint?.style ? ` style="${extra.tint.style}"` : ""}>
       <span class="pi-main">
         <span class="pi-name">${escapeHtml(name)}</span>
         ${title ? `<span class="pi-title">${escapeHtml(title)}</span>` : ""}${news}
@@ -438,12 +454,13 @@ function renderDiaryList() {
   head.innerHTML = `<span>${escapeHtml(monthLabel(y, m))}</span>${resultHtml(d.stats)}`;
   let html = pageItem("month", d.month, 1, monthName(d.month), d.month_page.title || "Monatsziel", d.stats, { hasEntry: d.month_page.has_entry, media: d.month_page.media })
     + pageItem("review", d.month, 2, "Review", d.review_page.title, null, { hasEntry: d.review_page.has_entry, media: d.review_page.media });
+  const maxAbs = Math.max(0, ...d.weeks.map(w => Math.abs(unitValue(w.stats))));
   for (const w of d.weeks) {
     const collapsed = collapsedWeeks.has(w.ref);
     html += `<div class="pi-week-row">
         <button type="button" class="pi-week-toggle${collapsed ? " collapsed" : ""}" data-week="${escapeHtml(w.ref)}"
           aria-expanded="${!collapsed}" title="KW ${w.iso_week} ${collapsed ? "aufklappen" : "einklappen"}">▾</button>
-        ${pageItem("week", w.ref, 1, `KW ${w.iso_week}`, w.title, w.stats, { hasEntry: w.has_entry, today: w.is_current, media: w.media })}
+        ${pageItem("week", w.ref, 1, `KW ${w.iso_week}`, w.title, w.stats, { hasEntry: w.has_entry, today: w.is_current, media: w.media, tint: weekTint(w.stats, maxAbs) })}
       </div>`;
     if (collapsed) continue;
     for (const day of w.days) {
@@ -603,8 +620,9 @@ async function renderDayPage(canvas, day) {
   renderDayMeta(canvas, day);
   const titleInput = canvas.querySelector(".page-title-input");
   const reviewHost = canvas.querySelector(".day-review-host");
-  let hasTrades = !!findDay(day)?.stats.trades;
-  const mountReview = () => mountDayReview(reviewHost, day, { required: hasTrades, onSaved: softRefreshList });
+  // Pflicht nur an Handelstagen ab Einfuehrung des Fazits (diary.build_month)
+  let required = !!findDay(day)?.review_due;
+  const mountReview = () => mountDayReview(reviewHost, day, { required, onSaved: softRefreshList });
   const reviewReady = mountReview();
   const data = await populateDay(canvas, day, {
     journal: {
@@ -617,7 +635,7 @@ async function renderDayPage(canvas, day) {
   });
   canvas.querySelector(".page-trades").hidden = !data.trades.length;
   await reviewReady;
-  if (hasTrades !== !!data.trades.length) { hasTrades = !!data.trades.length; await mountReview(); }
+  if (required && !data.trades.length) { required = false; await mountReview(); }
   wirePageDelete(canvas);
   renderMediaSection(canvas.querySelector(".page-media"), "day", day);
 }

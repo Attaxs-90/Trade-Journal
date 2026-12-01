@@ -32,6 +32,7 @@ class DiaryMonthTest(unittest.TestCase):
         self.assertFalse(days["2026-09-21"]["needs_review"])   # vor Einfuehrung
         self.assertTrue(days["2026-09-28"]["needs_review"])
         self.assertFalse(days["2026-09-29"]["needs_review"])   # kein Handelstag
+        self.assertEqual((days["2026-09-21"]["review_due"], days["2026-09-28"]["review_due"]), (False, True))
         db.save_day_review("2026-09-28", good_text="SL respektiert")
         days = {d["date"]: d for w in diary.build_month(2026, 9)["weeks"] for d in w["days"]}
         self.assertFalse(days["2026-09-28"]["needs_review"])

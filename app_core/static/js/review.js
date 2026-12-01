@@ -75,7 +75,7 @@ function paintBar(r) {
   if (!filled) {
     bar.innerHTML = r.required
       ? `<span class="review-bar-title">⚠ Tagesfazit fehlt</span><span class="review-bar-hint">Gut, schlecht oder beides ausfüllen</span>${chevron}`
-      : `<span class="review-bar-title">Tagesfazit</span><span class="review-bar-hint">optional an Tagen ohne Trade</span>${chevron}`;
+      : `<span class="review-bar-title">Tagesfazit</span><span class="review-bar-hint">optional</span>${chevron}`;
     return;
   }
   const good = countOf(r, "good");
@@ -200,7 +200,7 @@ export async function mountDayReview(host, day, opts = {}) {
     win: rv.missed_win ?? "", be: rv.missed_be ?? "", loss: rv.missed_loss ?? "",
     dirty: false, timer: null, open: false,
   };
-  r.open = !isFilled(r);
+  r.open = r.required && !isFilled(r);   // optional + leer: eingeklappt, kein grosser Kasten
   active = r;
 
   const reasonOpts = Object.entries(MISSED_REASONS).map(([k, label]) => `<option value="${k}">${escapeHtml(label)}</option>`).join("");
