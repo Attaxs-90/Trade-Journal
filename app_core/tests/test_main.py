@@ -77,3 +77,27 @@ class BackupTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DayReviewApiTest(unittest.TestCase):
+    def setUp(self):
+        temp_db()
+
+    def test_chip_anlegen_fazit_speichern_chip_loeschen(self):
+        status, res = call(main.app, "POST", "/api/review-chips", json_body={"name": "Gegen Trend", "polarity": "bad"})
+        self.assertEqual(status, 200)
+        chip_id = res["chip"]["id"]
+        status, res = call(main.app, "PUT", "/api/days/2026-09-01/review",
+                           json_body={"bad_text": "Angst", "chip_ids": [chip_id], "missed_setup": True, "missed_win": 2})
+        self.assertEqual(status, 200)
+        self.assertEqual(res["review"]["missed_win"], 2)
+        self.assertEqual(call(main.app, "DELETE", f"/api/review-chips/{chip_id}")[0], 200)
+        _, res = call(main.app, "GET", "/api/review-chips")
+        self.assertNotIn(chip_id, [c["id"] for c in res["chips"]])
+        _, res = call(main.app, "GET", "/api/days/2026-09-01/review")
+        self.assertEqual([c["id"] for c in res["review"]["chips"]], [chip_id])
+
+    def test_ungueltige_eingaben(self):
+        self.assertEqual(call(main.app, "POST", "/api/review-chips", json_body={"name": "x", "polarity": "neutral"})[0], 422)
+        self.assertEqual(call(main.app, "PUT", "/api/days/kein-datum/review", json_body={})[0], 400)
+        self.assertEqual(call(main.app, "PUT", "/api/days/2026-09-01/review", json_body={"missed_win": -1})[0], 422)

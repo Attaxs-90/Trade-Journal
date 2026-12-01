@@ -3045,3 +3045,83 @@ html[data-sidebar="collapsed"] .app .sections-head { display: none; }
 .media-ts:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .media-transcript-empty { padding: 10px 12px; font-size: 12px; color: var(--text-faint); }
 
+
+/* Tagesfazit (review.js): Pflichtnotiz ueber der Trade-Liste. Rot, solange
+   ein Handelstag ohne Fazit ist; ausgefuellt klappt die Leiste zusammen. */
+.day-review { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.day-review.is-missing { border-color: var(--red); }
+.review-bar { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; display: flex; align-items: center; gap: 10px; padding: 9px 14px; font-size: 13px; }
+.review-bar:hover { background: var(--bg-hover); }
+.review-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.day-review.is-missing .review-bar { background: var(--red-fill); color: var(--red); }
+.review-bar-title { font-weight: 600; flex-shrink: 0; }
+.review-bar-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; opacity: 0.85; }
+.review-bar-count { flex-shrink: 0; font-size: 12px; font-weight: 600; }
+.review-bar-count.pos { color: var(--green); }
+.review-bar-count.neg { color: var(--red); }
+.review-bar-snippet { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-style: italic; font-size: 12.5px; }
+.review-bar-toggle { margin-left: auto; flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); }
+.day-review.is-missing .review-bar-toggle { color: var(--red); }
+.day-review:not(.is-open) .review-body { display: none; }
+.review-body { padding: 12px 14px; border-top: 1px solid var(--border); }
+.review-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.review-col { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--bg-elevated); display: flex; flex-direction: column; gap: 8px; }
+.review-col-title { font-size: 13px; font-weight: 600; }
+.review-col.good .review-col-title { color: var(--green); }
+.review-col.bad .review-col-title { color: var(--red); }
+.review-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 1.4; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); cursor: pointer; user-select: none; white-space: nowrap; }
+.review-chip:hover { background: var(--bg-hover); color: var(--text); }
+.review-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.review-chip.good.on { background: var(--green-fill); border-color: var(--green); color: var(--green); }
+.review-chip.bad.on { background: var(--red-fill); border-color: var(--red); color: var(--red); }
+.review-chip.archived { border-style: dashed; }
+.review-chip.archived::after { content: " (gelöscht)"; font-size: 10.5px; opacity: 0.8; }
+.review-chip-add { border-style: dashed; color: var(--text-faint); }
+.review-chip-del { display: none; margin-right: -4px; padding: 0 3px; border-radius: 50%; font-size: 13px; line-height: 1; opacity: 0.7; }
+.review-chip:hover .review-chip-del { display: inline; }
+.review-chip-del:hover { opacity: 1; background: var(--bg-hover); }
+.review-add { display: flex; gap: 6px; align-items: center; }
+.review-add[hidden] { display: none; }
+.review-add input { flex: 1; min-width: 0; }
+.review-question { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--text-faint); }
+.review-text { resize: vertical; min-height: 38px; font-family: var(--font-sans); font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.review-text:focus { outline: none; border-color: var(--accent); }
+.review-missed { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 8px; border-top: 1px solid var(--border); }
+.review-missed-detail { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 11.5px; color: var(--text-faint); }
+.review-missed-detail[hidden] { display: none; }
+.review-missed-detail label { display: inline-flex; align-items: center; gap: 4px; }
+.review-num { width: 52px; padding: 3px 6px; font-size: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
+.review-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 11px; color: var(--text-faint); }
+.review-status.error { color: var(--red); }
+.pi-review-missing { flex-shrink: 0; font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 4px; border: 1px solid var(--red); color: var(--red); line-height: 15px; }
+
+/* Journal "Nur Text": Liste links, Lesefenster rechts (journal.js, renderJournalTexts). */
+.journal-textonly-btn { flex-shrink: 0; }
+.journal-layout.text-only:not([hidden]) { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.journal-layout.text-only .journal-list-pane { max-width: none; }
+.journal-layout.text-only .journal-list:not([hidden]) { max-height: calc(100vh - 290px); }
+.journal-text-item { flex: none; gap: 2px; padding: 7px 10px; }
+.journal-text-item .journal-item-preview { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.journal-text-item .journal-item-preview b { color: var(--text); font-weight: 600; }
+.journal-item-week, .journal-item-month, .journal-item-review { border-left: 3px solid var(--accent); }
+.journal-reader:not([hidden]) {
+  display: flex; flex-direction: column; gap: 10px; position: sticky; top: 12px;
+  max-height: calc(100vh - 200px); overflow-y: auto;
+  background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px;
+}
+.journal-reader-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.journal-reader-title { font-size: 18px; font-weight: 600; }
+.journal-reader-sub { font-size: 12.5px; color: var(--text-dim); margin-top: 2px; }
+.journal-reader-sub .pos { color: var(--green); font-weight: 600; }
+.journal-reader-sub .neg { color: var(--red); font-weight: 600; }
+.journal-reader-nav { display: flex; gap: 6px; flex-shrink: 0; }
+.journal-reader-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-faint); }
+.journal-reader-fazit { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.journal-reader-fazit .review-chip { cursor: default; }
+.journal-reader-fazit-line { font-size: 13px; line-height: 1.5; }
+.journal-reader-fazit-line .pos { color: var(--green); font-weight: 600; }
+.journal-reader-fazit-line .neg { color: var(--red); font-weight: 600; }
+.journal-reader-text.ql-editor { padding: 0; height: auto; overflow: visible; font-size: 14px; line-height: 1.6; color: var(--text); }
+/* "Nur Text": Bilder bleiben auf der Seite, hier zaehlt der Text */
+.journal-reader-text img { display: none; }

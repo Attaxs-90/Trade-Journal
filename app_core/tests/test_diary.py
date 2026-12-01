@@ -26,6 +26,16 @@ class DiaryMonthTest(unittest.TestCase):
         self.assertEqual(oct_["weeks"][0]["days"][0]["date"], "2026-10-01")
         self.assertEqual((sep["stats"]["trades"], oct_["stats"]["trades"]), (3, 1))
 
+    def test_fazit_fehlt_nur_an_handelstagen_ab_einfuehrung(self):
+        db.set_app_setting("day_review_since", "2026-09-25")
+        days = {d["date"]: d for w in diary.build_month(2026, 9)["weeks"] for d in w["days"]}
+        self.assertFalse(days["2026-09-21"]["needs_review"])   # vor Einfuehrung
+        self.assertTrue(days["2026-09-28"]["needs_review"])
+        self.assertFalse(days["2026-09-29"]["needs_review"])   # kein Handelstag
+        db.save_day_review("2026-09-28", good_text="SL respektiert")
+        days = {d["date"]: d for w in diary.build_month(2026, 9)["weeks"] for d in w["days"]}
+        self.assertFalse(days["2026-09-28"]["needs_review"])
+
     def test_ergebnisse_in_dollar_und_r(self):
         w40 = diary.build_month(2026, 9)["weeks"][-1]
         day = w40["days"][0]

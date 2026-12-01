@@ -26,6 +26,8 @@ export const state = {
   // Trades, und darf die Auswertungsseiten deshalb nicht mitbeeinflussen.
   journalMode: "all", journalQuery: "", journalSearchScope: "journal", journalTagKeys: [], journalRefKey: null,
   journalMonth: null, journalTab: "diary",
+  // "Nur Text": Leseansicht aller Tagebuch-Eintraege (Liste + Lesefenster)
+  journalTextOnly: false, journalTextKey: null,
   journalSelectedKeys: new Set(),
   notebookExpanded: new Set(), notebookSelectedId: null,
   analyticsRange: { start: null, end: null },

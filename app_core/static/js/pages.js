@@ -14,6 +14,7 @@ import { monthLabel } from './calendar.js';
 import { api, cls, escapeHtml, fmtSigned, state, withFilter, writeStored } from './core.js';
 import { confirmDelete, promptDialog } from './dialogs.js';
 import { mountJournalEditor } from './journal.js';
+import { flushDayReview, mountDayReview } from './review.js';
 import { flushNotebookNote, mountNotebookEditor } from './notebooks.js';
 import { mountView, setActiveNav } from './overview.js';
 import { ICON_VIDEO_SMALL, renderMediaSection } from './media.js';
@@ -417,6 +418,7 @@ function pageItem(type, ref, level, name, title, st, extra = {}) {
   if (extra.future) classes.push("is-future");
   if (!extra.hasEntry) classes.push("no-entry");
   const news = (extra.news || []).map(n => `<span class="pi-news" title="${escapeHtml(n.title)}">${escapeHtml(n.label)}</span>`).join("")
+    + (extra.needsReview ? `<span class="pi-review-missing" title="Tagesfazit fehlt">Fazit fehlt</span>` : "")
     + (extra.media ? `<span class="pi-media" title="${extra.media} Aufzeichnung${extra.media === 1 ? "" : "en"}/Datei${extra.media === 1 ? "" : "en"}">${ICON_VIDEO_SMALL}</span>` : "");
   return `<button type="button" class="${classes.join(" ")}" data-type="${type}" data-ref="${escapeHtml(ref)}">
       <span class="pi-main">
@@ -447,6 +449,7 @@ function renderDiaryList() {
     for (const day of w.days) {
       html += pageItem("day", day.date, 2, `${shortDate(day.date)} ${day.weekday}`, day.title || (day.stats.trades ? "" : (day.is_future ? "" : "")),
         day.stats, { hasEntry: day.has_entry, today: day.is_today, future: day.is_future, news: day.news,
+          needsReview: day.needs_review,
           media: day.media ? day.media.videos + day.media.files : 0 });
     }
   }
@@ -552,6 +555,7 @@ async function renderCanvas(t, keepScroll = false) {
   const canvas = document.getElementById("page-canvas");
   if (!canvas) return;
   await flushNotebookNote();
+  await flushDayReview();
   const scroll = keepScroll ? canvas.scrollTop : 0;
   canvas.innerHTML = "";
   if (t.type === "day") await renderDayPage(canvas, t.ref);
@@ -598,12 +602,22 @@ async function renderDayPage(canvas, day) {
   canvas.appendChild(document.getElementById("tpl-page-day").content.cloneNode(true));
   renderDayMeta(canvas, day);
   const titleInput = canvas.querySelector(".page-title-input");
+  const reviewHost = canvas.querySelector(".day-review-host");
+  let hasTrades = !!findDay(day)?.stats.trades;
+  const mountReview = () => mountDayReview(reviewHost, day, { required: hasTrades, onSaved: softRefreshList });
+  const reviewReady = mountReview();
   const data = await populateDay(canvas, day, {
-    journal: { defaultFor: "day", titleInput, onSaved: softRefreshList },
+    journal: {
+      defaultFor: "day", titleInput,
+      // "Seite leeren" leert auch das Fazit -> neu laden
+      onSaved: (entry) => { softRefreshList(); if (!entry) mountReview(); },
+    },
     // Risiko/Tages-SL geaendert -> R in Liste und Kopfzeile nachziehen
     onRiskChanged: () => softRefreshList(() => renderDayMeta(canvas, day)),
   });
   canvas.querySelector(".page-trades").hidden = !data.trades.length;
+  await reviewReady;
+  if (hasTrades !== !!data.trades.length) { hasTrades = !!data.trades.length; await mountReview(); }
   wirePageDelete(canvas);
   renderMediaSection(canvas.querySelector(".page-media"), "day", day);
 }

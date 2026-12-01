@@ -321,9 +321,27 @@ class JournalEntryUpdate(BaseModel):
     rating: int | None = None
     mood: int | None = None
     followed_plan: int | None = None
-    missed_setup: bool = False         # Setup gesehen, aber nicht genommen
+    # Setup gesehen, aber nicht genommen - None = unveraendert lassen (der
+    # Editor schickt es nicht mehr, es gehoert zum Tagesfazit)
+    missed_setup: bool | None = None
     missed_reason: str | None = None   # optional, Schluessel aus db.MISSED_REASONS
     tag_ids: list[int] = []
+
+
+class DayReviewUpdate(BaseModel):
+    good_text: str = ""
+    bad_text: str = ""
+    chip_ids: list[int] = []
+    missed_setup: bool = False
+    missed_reason: str | None = None
+    missed_win: int | None = Field(default=None, ge=0)
+    missed_be: int | None = Field(default=None, ge=0)
+    missed_loss: int | None = Field(default=None, ge=0)
+
+
+class ReviewChipCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    polarity: str = Field(pattern=r"^(good|bad)$")
 
 
 class JournalBulkDelete(BaseModel):
@@ -1060,6 +1078,13 @@ def api_list_journal(type: str = "day", start: str | None = None, end: str | Non
     return {"entries": entries, "truncated": truncated}
 
 
+@app.get("/api/journal/texts")
+def api_journal_texts(start: str | None = None, end: str | None = None, q: str | None = None,
+                      tags: str | None = None, mode: str = "all"):
+    entries, truncated = db.list_diary_texts(start, end, (q or "").strip() or None, _parse_keys(tags), mode)
+    return {"entries": entries, "truncated": truncated}
+
+
 @app.get("/api/journal/months")
 def api_journal_months():
     return {"months": db.journal_month_summary()}
@@ -1096,6 +1121,37 @@ def api_bulk_delete_journal(entry_type: str, payload: JournalBulkDelete):
         _check_journal_ref(entry_type, k)
     deleted = db.bulk_delete_journal_entries(entry_type, ref_keys)
     return {"deleted": deleted}
+
+
+@app.get("/api/review-chips")
+def api_review_chips():
+    return {"chips": db.list_review_chips()}
+
+
+@app.post("/api/review-chips")
+def api_add_review_chip(payload: ReviewChipCreate):
+    return {"chip": db.add_review_chip(payload.name, payload.polarity)}
+
+
+@app.delete("/api/review-chips/{chip_id}")
+def api_archive_review_chip(chip_id: int):
+    db.archive_review_chip(chip_id)
+    return {"ok": True}
+
+
+@app.get("/api/days/{day}/review")
+def api_get_day_review(day: str):
+    _, day = _check_journal_ref("day", day)
+    return {"review": db.get_day_review(day)}
+
+
+@app.put("/api/days/{day}/review")
+def api_save_day_review(day: str, payload: DayReviewUpdate):
+    _, day = _check_journal_ref("day", day)
+    return {"review": db.save_day_review(
+        day, payload.good_text, payload.bad_text, payload.chip_ids, payload.missed_setup,
+        payload.missed_reason, payload.missed_win, payload.missed_be, payload.missed_loss,
+    )}
 
 
 @app.get("/api/diary/sections")

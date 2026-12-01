@@ -481,6 +481,8 @@
       <span class="day-title" hidden></span>
     </header>
 
+    <div class="day-review-host"></div>
+
     <div class="page-trades">
       <div class="day-trade-list"></div>
       <div class="stat-grid day-stats"></div>
@@ -643,6 +645,8 @@
         </div>
         <div class="journal-toolbar-row journal-filter-row">
           <div class="newsbar-chip-row journal-mode-row" id="journal-mode-chips"></div>
+          <button type="button" class="newsbar-chip journal-textonly-btn" id="journal-textonly-btn"
+            title="Alle Tagebuch-Einträge als Text lesen, ohne Popup">Nur Text</button>
           <div class="inline-filter journal-tag-filter">
             <button type="button" class="inline-filter-toggle" id="journal-tag-toggle">
               Tags <span class="inline-filter-count" id="journal-tag-count"></span>
@@ -682,6 +686,7 @@
           <div class="journal-list" id="journal-list"></div>
           <div class="journal-list notebook-search-list" id="notebook-search-list" hidden></div>
         </aside>
+        <article class="journal-reader" id="journal-reader" hidden></article>
       </div>
     </div>
 

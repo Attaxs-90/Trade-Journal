@@ -47,6 +47,7 @@ const ANALYTICS_DEFAULT_WIDGETS = [
   { id: "bd-account", type: "breakdown", title: "Performance nach Konto", dimension: "account", metric: "net" },
   { id: "bd-rules", type: "breakdown", title: "Was kosten Regelbrüche?", dimension: "rules", metric: "net" },
   { id: "dist-r", type: "r_distribution", title: "R-Multiple-Verteilung" },
+  { id: "bd-review", type: "breakdown", title: "Tagesfazit: was kosten meine Fehler?", dimension: "review_chip", metric: "net" },
 ];
 
 /* Standard-Widgets, die erst nach der ersten Version dazukamen. Wer schon eine
@@ -54,7 +55,7 @@ const ANALYTICS_DEFAULT_WIDGETS = [
    Problem wie bei overviewHiddenColumns, siehe CLAUDE.md) - sie werden deshalb
    einmalig angehaengt und in analyticsWidgetsAdded vermerkt, damit ein
    bewusst entferntes Widget nicht wiederkommt. */
-const ANALYTICS_ADDED_WIDGET_IDS = ["bd-rules", "dist-r"];
+const ANALYTICS_ADDED_WIDGET_IDS = ["bd-rules", "dist-r", "bd-review"];
 
 let analyticsWidgets = [];
 

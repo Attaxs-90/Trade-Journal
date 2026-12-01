@@ -1,11 +1,12 @@
 /* Journal: Editor (Quill), Journal-Seite, Jahr/Monat-Uebersicht, Suche. */
 
 import { monthLabel, openDayModal } from './calendar.js';
-import { JOURNAL_AUTOSAVE_MS, JOURNAL_FONTS, JOURNAL_SIZES, MISSED_REASONS, api, cls, escapeHtml, fmtDate, fmtSigned, missedTitle, readStoredArray, showAppError, state, tile, writeStored } from './core.js';
+import { JOURNAL_AUTOSAVE_MS, JOURNAL_FONTS, JOURNAL_SIZES, api, cls, escapeHtml, fmtDate, fmtSigned, missedTitle, readStoredArray, showAppError, state, tile, writeStored } from './core.js';
 import { confirmDelete } from './dialogs.js';
 import { buildTagChipGroups, getTags } from './filters.js';
 import { activeNotebookNote, clearNbDrag, nbDrag, notebookCreateDirect, notebookMoveTo, renderNotebookSearchResults, saveNotebookNote, switchJournalTab } from './notebooks.js';
 import { mountView, setActiveNav } from './overview.js';
+import { openPages } from './pages.js';
 import { tagChipHtml } from './tags.js';
 
 /* ---------- Journal ----------
@@ -86,8 +87,7 @@ export async function saveJournal(force = false, j = activeJournal) {
     rating: j.rating,
     mood: j.mood,
     followed_plan: j.followedPlan,
-    missed_setup: j.missedSetup,
-    missed_reason: j.missedSetup ? j.missedReason : null,
+    // "Setup nicht genommen" fehlt bewusst: gehoert zum Tagesfazit (review.js)
     tag_ids: [...j.tagIds],
   };
   try {
@@ -118,9 +118,6 @@ async function deleteJournalEntry(j) {
   j.rating = null;
   j.mood = null;
   j.followedPlan = null;
-  j.missedSetup = false;
-  j.missedReason = null;
-  j.paintMissed?.();
   j.tagIds.clear();
   j.host.querySelectorAll(".journal-score-btn.active, .journal-plan-btn.active").forEach(b => b.classList.remove("active"));
   j.host.querySelectorAll(".tag-chip-filter.active").forEach(c => c.classList.remove("active"));
@@ -222,16 +219,6 @@ export async function mountJournalEditor(host, refKey, opts = {}) {
             <button type="button" class="journal-plan-btn" data-plan="1">Ja</button>
             <button type="button" class="journal-plan-btn" data-plan="0">Nein</button>
           </div>
-        </div>
-        <div class="journal-metric" data-metric="missed">
-          <span class="journal-metric-label">Setup nicht genommen</span>
-          <div class="journal-score-row">
-            <button type="button" class="journal-plan-btn journal-missed-btn" title="Setup gesehen, aber nicht genommen">Ja</button>
-            <select class="journal-missed-reason" title="Grund (optional)">
-              <option value="">Grund (optional)</option>
-              ${Object.entries(MISSED_REASONS).map(([k, label]) => `<option value="${k}">${label}</option>`).join("")}
-            </select>
-          </div>
         </div>`}
       </div>
       <div class="journal-templates"></div>
@@ -279,8 +266,6 @@ export async function mountJournalEditor(host, refKey, opts = {}) {
     rating: entry ? entry.rating : null,
     mood: entry ? entry.mood : null,
     followedPlan: entry ? entry.followed_plan : null,
-    missedSetup: !!(entry && entry.missed_setup),
-    missedReason: entry ? entry.missed_reason : null,
     tagIds: new Set((entry ? entry.tags : []).map(t => t.id)),
     statusEl: host.querySelector(".journal-status"),
     onSaved: opts.onSaved || null,
@@ -342,29 +327,6 @@ export async function mountJournalEditor(host, refKey, opts = {}) {
       journalMarkDirty(j);
     });
   });
-
-  // "Setup nicht genommen" gibt es nur am Tag (wie "Plan befolgt"); die Elemente
-  // fehlen bei Woche/Monat/Trade-Eintraegen.
-  const missedBtn = host.querySelector(".journal-missed-btn");
-  const missedSel = host.querySelector(".journal-missed-reason");
-  if (missedBtn) {
-    j.paintMissed = () => {
-      missedBtn.classList.toggle("active", j.missedSetup);
-      missedSel.hidden = !j.missedSetup;
-      missedSel.value = j.missedReason || "";
-    };
-    j.paintMissed();
-    missedBtn.addEventListener("click", () => {
-      j.missedSetup = !j.missedSetup;
-      if (!j.missedSetup) j.missedReason = null;
-      j.paintMissed();
-      journalMarkDirty(j);
-    });
-    missedSel.addEventListener("change", () => {
-      j.missedReason = missedSel.value || null;
-      journalMarkDirty(j);
-    });
-  }
 
   const chipWrap = host.querySelector(".journal-tag-chips");
   if (!tags.length) {
@@ -437,7 +399,7 @@ const JOURNAL_MODES = [
   { key: "gaps", label: "Handelstage ohne Eintrag" },
 ];
 
-function journalListQS() {
+function journalListQS(path = "/api/journal") {
   const parts = [`type=day`, `mode=${state.journalMode}`];
   if (state.journalMonth) {
     const [y, m] = state.journalMonth.split("-").map(Number);
@@ -446,7 +408,7 @@ function journalListQS() {
   }
   if (state.journalQuery) parts.push(`q=${encodeURIComponent(state.journalQuery)}`);
   if (state.journalTagKeys.length) parts.push(`tags=${encodeURIComponent(state.journalTagKeys.join(","))}`);
-  return "/api/journal?" + parts.join("&");
+  return path + "?" + parts.join("&");
 }
 
 function journalPreview(entry) {
@@ -467,7 +429,7 @@ function journalStars(rating) {
    journalListMode()/updateJournalViewMode(). */
 
 function journalListMode() {
-  return !!(state.journalMonth || state.journalQuery || state.journalTagKeys.length || state.journalMode !== "all");
+  return !!(state.journalTextOnly || state.journalMonth || state.journalQuery || state.journalTagKeys.length || state.journalMode !== "all");
 }
 
 function updateJournalViewMode() {
@@ -493,6 +455,8 @@ function journalBackToOverview() {
   state.journalTagKeys = [];
   state.journalMode = "all";
   state.journalSearchScope = "journal";
+  state.journalTextOnly = false;
+  try { localStorage.setItem("journalTextOnly", "false"); } catch { /* egal */ }
   const search = document.getElementById("journal-search");
   if (search) search.value = "";
   document.querySelectorAll("#journal-mode-chips .newsbar-chip").forEach((c, i) => {
@@ -662,6 +626,7 @@ export async function renderJournalList() {
   const showNotebooks = scope !== "journal";
 
   listEl.hidden = !showJournal;
+  updateTextOnlyUI();
   if (nbListEl) {
     nbListEl.hidden = !showNotebooks;
     if (showNotebooks) await renderNotebookSearchResults(nbListEl, scope === "both");
@@ -674,6 +639,13 @@ export async function renderJournalList() {
     return;
   }
 
+  updateTextOnlyUI();
+  if (state.journalTextOnly) {
+    state.journalSelectedKeys.clear();
+    updateJournalBulkBar();
+    await renderJournalTexts(listEl);
+    return;
+  }
   const { entries, truncated } = await api(journalListQS());
   listEl.innerHTML = scope === "both" ? `<div class="newsbar-filter-group-title journal-list-section-label">Journal</div>` : "";
   if (!entries.length) {
@@ -777,6 +749,130 @@ async function selectJournalEntry(refKey) {
   await openDayModal(refKey);
 }
 
+/* ---------- Journal: "Nur Text" ----------
+   Leseansicht zum schnellen Durchgehen: links alle Tagebuch-Eintraege (Tage,
+   KWs, Monatsziele, Reviews; Tage auch nur mit Fazit), rechts der Text des
+   gewaehlten Eintrags samt Tagesfazit - kein Popup, Pfeiltasten blaettern.
+   Daten kommen in einem Rutsch von /api/journal/texts (db.list_diary_texts),
+   das Lesefenster braucht deshalb keine eigene Abfrage. */
+
+let textEntries = [];
+
+function textKey(e) { return `${e.entry_type}:${e.ref_key}`; }
+
+function textLabel(e) {
+  if (e.entry_type === "day") return fmtDate(e.ref_key);
+  if (e.entry_type === "week") return `KW ${Number(e.ref_key.slice(6))} · ${e.ref_key.slice(0, 4)}`;
+  const label = monthLabel(...e.ref_key.split("-").map(Number));
+  return (e.entry_type === "review" ? "Review · " : "Monatsziel · ") + label;
+}
+
+function textPreview(e) {
+  const r = e.review;
+  const text = [(e.plain_text || ""), r ? r.bad_text : "", r ? r.good_text : ""]
+    .map(t => t.replace(/\s+/g, " ").trim()).find(Boolean) || (r && r.chips.length ? r.chips.map(c => c.name).join(", ") : "");
+  return text.length > 90 ? text.slice(0, 90) + "…" : text;
+}
+
+function reviewHtml(e) {
+  const r = e.review;
+  if (!r && !e.missed_setup) return "";
+  const chips = (r ? r.chips : []).map(c =>
+    `<span class="review-chip ${c.polarity} on${c.archived ? " archived" : ""}">${escapeHtml(c.name)}</span>`).join("");
+  let missed = "";
+  if (e.missed_setup) {
+    const counts = r ? [["Win", r.missed_win], ["BE", r.missed_be], ["Loss", r.missed_loss]].filter(([, v]) => v !== null && v !== undefined) : [];
+    missed = `<span class="review-chip bad on" title="${missedTitle(e.missed_reason)}">Setup nicht genommen${counts.length ? " · " + counts.map(([k, v]) => `${v} ${k}`).join(" ") : ""}</span>`;
+  }
+  const line = (label, text, c) => text ? `<div class="journal-reader-fazit-line"><span class="${c}">${label}</span> ${escapeHtml(text)}</div>` : "";
+  return `<section class="journal-reader-fazit">
+      <div class="journal-reader-label">Tagesfazit</div>
+      ${chips || missed ? `<div class="review-chips">${chips}${missed}</div>` : ""}
+      ${line("Gut:", r && r.good_text, "pos")}
+      ${line("Schlecht:", r && r.bad_text, "neg")}
+    </section>`;
+}
+
+function renderTextReader() {
+  const reader = document.getElementById("journal-reader");
+  if (!reader) return;
+  const idx = textEntries.findIndex(e => textKey(e) === state.journalTextKey);
+  const e = textEntries[idx];
+  if (!e) {
+    reader.innerHTML = `<div class="empty-state">Eintrag links anklicken, um ihn hier zu lesen.</div>`;
+    return;
+  }
+  const st = e.day_stats;
+  const html = (e.content_html || "").trim();
+  reader.innerHTML = `
+    <header class="journal-reader-head">
+      <div class="journal-reader-titles">
+        <div class="journal-reader-title">${escapeHtml(e.title || textLabel(e))}</div>
+        <div class="journal-reader-sub">${e.title ? escapeHtml(textLabel(e)) + " · " : ""}${st
+          ? `<span class="${cls(st.net_usd)}">${fmtSigned(st.net_usd)} $</span> · ${st.trade_count} Trade(s)` : "kein Trade"}${e.rating ? " · " + journalStars(e.rating) : ""}</div>
+      </div>
+      <div class="journal-reader-nav">
+        <button type="button" class="btn btn-secondary btn-sm" data-step="-1" ${idx <= 0 ? "disabled" : ""} title="Neuerer Eintrag (Pfeil hoch)" aria-label="Neuerer Eintrag">↑</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-step="1" ${idx >= textEntries.length - 1 ? "disabled" : ""} title="Älterer Eintrag (Pfeil runter)" aria-label="Älterer Eintrag">↓</button>
+        <button type="button" class="btn btn-secondary btn-sm journal-reader-open">Seite öffnen</button>
+      </div>
+    </header>
+    ${reviewHtml(e)}
+    ${html ? `<div class="journal-reader-label">Eintrag</div><div class="journal-reader-text ql-editor">${html}</div>`
+      : (e.review ? "" : `<div class="empty-state">Kein Text.</div>`)}`;
+  reader.querySelectorAll("[data-step]").forEach(b => { b.onclick = () => stepTextEntry(Number(b.dataset.step)); });
+  reader.querySelector(".journal-reader-open").onclick = () => openPages({ type: e.entry_type, ref: e.ref_key });
+  reader.scrollTop = 0;
+}
+
+function stepTextEntry(step) {
+  const idx = textEntries.findIndex(e => textKey(e) === state.journalTextKey);
+  const next = textEntries[Math.min(textEntries.length - 1, Math.max(0, idx + step))];
+  if (next) selectTextEntry(textKey(next), true);
+}
+
+function selectTextEntry(key, focus = false) {
+  state.journalTextKey = key;
+  document.querySelectorAll("#journal-list .journal-item").forEach(el => {
+    const on = el.dataset.key === key;
+    el.classList.toggle("active", on);
+    if (on) { el.scrollIntoView({ block: "nearest" }); if (focus) el.focus({ preventScroll: true }); }
+  });
+  renderTextReader();
+}
+
+async function renderJournalTexts(listEl) {
+  const { entries, truncated } = await api(journalListQS("/api/journal/texts"));
+  textEntries = entries;
+  if (!textEntries.some(e => textKey(e) === state.journalTextKey)) {
+    state.journalTextKey = textEntries.length ? textKey(textEntries[0]) : null;
+  }
+  listEl.innerHTML = (state.journalSearchScope === "both" ? `<div class="newsbar-filter-group-title journal-list-section-label">Journal</div>` : "")
+    + (truncated ? `<div class="journal-list-truncated-hint">Nicht alle Einträge geladen. Grenze den Zeitraum oder die Suche ein, um ältere zu sehen.</div>` : "")
+    + (textEntries.length ? "" : `<div class="empty-state">Keine Einträge für diese Auswahl.</div>`)
+    + textEntries.map(e => {
+      const st = e.day_stats;
+      const kind = e.entry_type === "day" ? "" : ` journal-item-${e.entry_type}`;
+      return `<button type="button" class="journal-item journal-text-item${kind}${textKey(e) === state.journalTextKey ? " active" : ""}" data-key="${escapeHtml(textKey(e))}">
+          <div class="journal-item-top">
+            <span class="journal-item-date">${escapeHtml(textLabel(e))}</span>
+            ${st ? `<span class="journal-item-net ${cls(st.net_usd)}">${fmtSigned(st.net_usd)} $</span>` : ""}
+          </div>
+          <div class="journal-item-preview">${e.title ? `<b>${escapeHtml(e.title)}</b> · ` : ""}${escapeHtml(textPreview(e))}</div>
+        </button>`;
+    }).join("");
+  listEl.querySelectorAll(".journal-text-item").forEach(el => { el.onclick = () => selectTextEntry(el.dataset.key); });
+  renderTextReader();
+}
+
+function updateTextOnlyUI() {
+  const on = state.journalTextOnly && state.journalSearchScope !== "notebooks";
+  document.getElementById("journal-textonly-btn")?.classList.toggle("active", state.journalTextOnly);
+  document.getElementById("journal-layout")?.classList.toggle("text-only", on);
+  const reader = document.getElementById("journal-reader");
+  if (reader) reader.hidden = !on;
+}
+
 async function renderJournalTagFilter() {
   const panel = document.getElementById("journal-tag-panel");
   if (!panel) return;
@@ -834,6 +930,25 @@ export async function openJournal() {
     });
     modeRow.appendChild(chip);
   }
+
+  // Roher String wie theme (siehe CLAUDE.md): nur "true"/"false"
+  state.journalTextOnly = localStorage.getItem("journalTextOnly") === "true";
+  const textOnlyBtn = document.getElementById("journal-textonly-btn");
+  textOnlyBtn.addEventListener("click", () => {
+    state.journalTextOnly = !state.journalTextOnly;
+    try { localStorage.setItem("journalTextOnly", String(state.journalTextOnly)); } catch { /* egal */ }
+    updateJournalViewMode();
+    renderJournalList();
+  });
+  // Pfeiltasten blaettern im Lesefenster, solange der Fokus in Liste/Fenster
+  // liegt (nicht im Suchfeld). Am Layout statt am document, damit sich beim
+  // erneuten Oeffnen der Ansicht keine Listener stapeln.
+  document.getElementById("journal-layout").addEventListener("keydown", (e) => {
+    if (!state.journalTextOnly || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+    if (e.target.closest("input, textarea, select")) return;
+    e.preventDefault();
+    stepTextEntry(e.key === "ArrowDown" ? 1 : -1);
+  });
 
   const groupModeRow = document.getElementById("journal-group-mode-chips");
   for (const gm of JOURNAL_GROUP_MODES) {

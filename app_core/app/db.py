@@ -3,7 +3,7 @@ import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .config import DB_PATH, DATA_DIR
@@ -492,6 +492,45 @@ MIGRATIONS: list[str] = [
         sl_points REAL NOT NULL,
         PRIMARY KEY (account_id, day)
     )""",                                                                # -> Version 56
+    # Tagesfazit (Pflichtnotiz ueber der Trade-Liste): eigene Tabelle statt
+    # Spalten an journal_entries, weil upsert_journal_entry() leere Eintraege
+    # loescht und das Fazit unabhaengig vom Editor gespeichert wird. Eine Zeile
+    # existiert nur, solange das Fazit etwas enthaelt (siehe save_day_review).
+    """CREATE TABLE IF NOT EXISTS day_reviews (
+        day TEXT PRIMARY KEY,
+        good_text TEXT NOT NULL DEFAULT '',
+        bad_text TEXT NOT NULL DEFAULT '',
+        missed_win INTEGER,
+        missed_be INTEGER,
+        missed_loss INTEGER,
+        updated_at TEXT NOT NULL
+    )""",                                                                # -> Version 57
+    # Schnellauswahl-Chips des Fazits. Loeschen archiviert, damit alte Tage
+    # ihre Chips behalten; gleicher Name neu angelegt holt den Chip zurueck.
+    """CREATE TABLE IF NOT EXISTS review_chips (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        polarity TEXT NOT NULL CHECK(polarity IN ('good', 'bad')),
+        archived INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(name, polarity)
+    )""",                                                                # -> Version 58
+    """CREATE TABLE IF NOT EXISTS day_review_chips (
+        day TEXT NOT NULL,
+        chip_id INTEGER NOT NULL,
+        PRIMARY KEY (day, chip_id)
+    )""",                                                                # -> Version 59
+    "CREATE INDEX IF NOT EXISTS idx_day_review_chips_chip ON day_review_chips(chip_id)",  # -> Version 60
+    """INSERT OR IGNORE INTO review_chips (name, polarity, position) VALUES
+         ('Plan befolgt', 'good', 1), ('SL respektiert', 'good', 2),
+         ('Geduldig gewartet', 'good', 3), ('Verlust akzeptiert', 'good', 4),
+         ('Gewinner laufen lassen', 'good', 5),
+         ('Angst, Gewinne abzugeben', 'bad', 1), ('Zu früh raus', 'bad', 2),
+         ('FOMO-Einstieg', 'bad', 3), ('Revenge-Trade', 'bad', 4),
+         ('Überhandelt', 'bad', 5), ('Regel gebrochen', 'bad', 6)""",  # -> Version 61
+    # Ab diesem Tag gilt das Fazit als Pflicht - aeltere Handelstage ohne Fazit
+    # werden nicht als fehlend markiert.
+    "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('day_review_since', date('now', 'localtime'))",  # -> Version 62
 ]
 
 # Gruende fuer ein nicht genommenes Setup: Schluessel -> Anzeigename. Die
@@ -1584,6 +1623,8 @@ def get_journal_entry(entry_type: str, ref_key: str) -> dict | None:
 
 def delete_journal_entry(entry_type: str, ref_key: str):
     with get_conn() as conn:
+        if entry_type == "day":
+            _delete_day_reviews(conn, [ref_key])  # "Seite leeren" leert auch das Fazit
         row = conn.execute(
             "SELECT id FROM journal_entries WHERE entry_type = ? AND ref_key = ?",
             (entry_type, ref_key),
@@ -1601,6 +1642,8 @@ def bulk_delete_journal_entries(entry_type: str, ref_keys: list[str]) -> int:
         return 0
     placeholders = ",".join("?" for _ in ref_keys)
     with get_conn() as conn:
+        if entry_type == "day":
+            _delete_day_reviews(conn, list(ref_keys))
         ids = [r["id"] for r in conn.execute(
             f"SELECT id FROM journal_entries WHERE entry_type = ? AND ref_key IN ({placeholders})",
             [entry_type] + list(ref_keys),
@@ -1613,23 +1656,43 @@ def bulk_delete_journal_entries(entry_type: str, ref_keys: list[str]) -> int:
     return len(ids)
 
 
+def _drop_empty_journal_entry(conn, entry_type: str, ref_key: str):
+    """Loescht den Eintrag, wenn nichts mehr drin steht (kein Text, keine
+    Kennzahl, keine Markierung, kein Tag) - sonst fuellt sich die Liste mit
+    leeren Tagen, sobald man den Editor nur einmal geoeffnet hat."""
+    row = conn.execute(
+        """SELECT id FROM journal_entries
+           WHERE entry_type = ? AND ref_key = ?
+             AND trim(COALESCE(plain_text, '')) = '' AND trim(COALESCE(content_html, '')) = ''
+             AND trim(COALESCE(title, '')) = '' AND rating IS NULL AND mood IS NULL
+             AND followed_plan IS NULL AND missed_setup IS NULL
+             AND id NOT IN (SELECT entry_id FROM journal_tags)""",
+        (entry_type, ref_key),
+    ).fetchone()
+    if row:
+        conn.execute("DELETE FROM journal_entries WHERE id = ?", (row["id"],))
+
+
 def upsert_journal_entry(entry_type: str, ref_key: str, title: str = "", content_html: str = "",
                           plain_text: str = "", rating: int | None = None, mood: int | None = None,
                           followed_plan: int | None = None, tag_ids: list[int] | None = None,
-                          missed_setup: bool = False, missed_reason: str | None = None) -> dict | None:
-    """Legt einen Eintrag an oder aktualisiert ihn. Ein komplett leerer Eintrag
-    (kein Text, keine Kennzahl, kein Tag) wird geloescht statt als Karteileiche
-    stehen zu bleiben - sonst fuellt sich die Liste mit leeren Tagen, sobald man
-    den Editor nur einmal geoeffnet hat. missed_reason gilt nur zusammen mit
-    missed_setup und nur, wenn er in MISSED_REASONS steht."""
+                          missed_setup: bool | None = None, missed_reason: str | None = None) -> dict | None:
+    """Legt einen Eintrag an oder aktualisiert ihn; ein komplett leerer Eintrag
+    verschwindet (_drop_empty_journal_entry). missed_setup=None laesst die
+    Markierung unveraendert - sie gehoert inzwischen zum Tagesfazit
+    (save_day_review), der Editor schickt sie nicht mehr mit. missed_reason gilt
+    nur zusammen mit missed_setup und nur, wenn er in MISSED_REASONS steht."""
     tag_ids = tag_ids or []
-    missed = 1 if missed_setup else None
-    reason = missed_reason if missed and missed_reason in MISSED_REASONS else None
-    if (not plain_text.strip() and not content_html.strip() and not title.strip() and not tag_ids
-            and rating is None and mood is None and followed_plan is None and not missed):
-        delete_journal_entry(entry_type, ref_key)
-        return None
     with get_conn() as conn:
+        if missed_setup is None:
+            old = conn.execute(
+                "SELECT missed_setup, missed_reason FROM journal_entries WHERE entry_type = ? AND ref_key = ?",
+                (entry_type, ref_key),
+            ).fetchone()
+            missed, reason = (old["missed_setup"], old["missed_reason"]) if old else (None, None)
+        else:
+            missed = 1 if missed_setup else None
+            reason = missed_reason if missed and missed_reason in MISSED_REASONS else None
         conn.execute(
             """INSERT INTO journal_entries
                  (entry_type, ref_key, title, content_html, plain_text, rating, mood,
@@ -1653,7 +1716,253 @@ def upsert_journal_entry(entry_type: str, ref_key: str, title: str = "", content
             "INSERT OR IGNORE INTO journal_tags (entry_id, tag_id) VALUES (?, ?)",
             [(entry_id, tid) for tid in tag_ids],
         )
+        _drop_empty_journal_entry(conn, entry_type, ref_key)
         return get_journal_entry(entry_type, ref_key)
+
+
+# --- Tagesfazit ---------------------------------------------------------------
+# Pflichtnotiz ueber der Trade-Liste: was lief gut, was lief schlecht, dazu
+# Schnellauswahl-Chips. "Setup nicht genommen" (Markierung + Grund) liegt aus
+# Kompatibilitaet mit Auswertung/Kalender weiter in journal_entries, wird aber
+# hier mitgespeichert; die Anzahlen (Win/BE/Loss) liegen in day_reviews.
+
+REVIEW_POLARITIES = ("good", "bad")
+
+
+def list_review_chips(include_archived: bool = False) -> list[dict]:
+    where = "" if include_archived else "WHERE archived = 0"
+    with get_conn() as conn:
+        rows = conn.execute(f"SELECT * FROM review_chips {where} ORDER BY polarity, position, id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_review_chip(name: str, polarity: str) -> dict:
+    """Legt einen Chip an; gibt es ihn (auch archiviert) schon, wird er
+    zurueckgeholt statt doppelt angelegt."""
+    name = name.strip()
+    if not name or polarity not in REVIEW_POLARITIES:
+        raise ValueError("Ungueltiger Chip")
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM review_chips WHERE name = ? AND polarity = ?", (name, polarity)).fetchone()
+        if row:
+            conn.execute("UPDATE review_chips SET archived = 0 WHERE id = ?", (row["id"],))
+            chip_id = row["id"]
+        else:
+            chip_id = conn.execute(
+                """INSERT INTO review_chips (name, polarity, position)
+                   VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM review_chips WHERE polarity = ?))""",
+                (name, polarity, polarity),
+            ).lastrowid
+        return dict(conn.execute("SELECT * FROM review_chips WHERE id = ?", (chip_id,)).fetchone())
+
+
+def archive_review_chip(chip_id: int):
+    """Loeschen = archivieren: Tage, an denen der Chip gewaehlt war, behalten ihn."""
+    with get_conn() as conn:
+        conn.execute("UPDATE review_chips SET archived = 1 WHERE id = ?", (chip_id,))
+
+
+def get_day_review(day: str) -> dict:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM day_reviews WHERE day = ?", (day,)).fetchone()
+        chips = conn.execute(
+            """SELECT c.* FROM day_review_chips dc JOIN review_chips c ON c.id = dc.chip_id
+               WHERE dc.day = ? ORDER BY c.polarity, c.position, c.id""",
+            (day,),
+        ).fetchall()
+        missed = conn.execute(
+            "SELECT missed_setup, missed_reason FROM journal_entries WHERE entry_type = 'day' AND ref_key = ?",
+            (day,),
+        ).fetchone()
+    r = dict(row) if row else {}
+    return dict(
+        day=day, exists=bool(row),
+        good_text=r.get("good_text", ""), bad_text=r.get("bad_text", ""),
+        missed_win=r.get("missed_win"), missed_be=r.get("missed_be"), missed_loss=r.get("missed_loss"),
+        missed_setup=bool(missed and missed["missed_setup"]),
+        missed_reason=missed["missed_reason"] if missed else None,
+        chips=[dict(c) for c in chips],
+    )
+
+
+def _count(v) -> int | None:
+    return max(0, int(v)) if v not in (None, "") else None
+
+
+def save_day_review(day: str, good_text: str = "", bad_text: str = "", chip_ids: list[int] | None = None,
+                    missed_setup: bool = False, missed_reason: str | None = None,
+                    missed_win=None, missed_be=None, missed_loss=None) -> dict:
+    """Speichert das Fazit komplett. Ist es leer, verschwindet die Zeile - der
+    Tag gilt dann wieder als "Fazit fehlt". Anzahlen nur mit Markierung."""
+    chip_ids = list(dict.fromkeys(chip_ids or []))
+    good_text, bad_text = good_text.strip(), bad_text.strip()
+    missed = 1 if missed_setup else None
+    reason = missed_reason if missed and missed_reason in MISSED_REASONS else None
+    counts = [_count(v) if missed else None for v in (missed_win, missed_be, missed_loss)]
+    filled = bool(good_text or bad_text or chip_ids or missed)
+    with get_conn() as conn:
+        conn.execute("DELETE FROM day_review_chips WHERE day = ?", (day,))
+        if filled:
+            conn.execute(
+                """INSERT INTO day_reviews (day, good_text, bad_text, missed_win, missed_be, missed_loss, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+                   ON CONFLICT(day) DO UPDATE SET good_text = excluded.good_text, bad_text = excluded.bad_text,
+                     missed_win = excluded.missed_win, missed_be = excluded.missed_be,
+                     missed_loss = excluded.missed_loss, updated_at = excluded.updated_at""",
+                (day, good_text, bad_text, *counts),
+            )
+            conn.executemany(
+                "INSERT OR IGNORE INTO day_review_chips (day, chip_id) VALUES (?, ?)",
+                [(day, cid) for cid in chip_ids],
+            )
+        else:
+            conn.execute("DELETE FROM day_reviews WHERE day = ?", (day,))
+        # Markierung am Journal-Eintrag: nur diese Spalten, Editor-Inhalt bleibt
+        if missed:
+            conn.execute(
+                """INSERT INTO journal_entries (entry_type, ref_key, missed_setup, missed_reason, created_at, updated_at)
+                   VALUES ('day', ?, 1, ?, datetime('now'), datetime('now'))
+                   ON CONFLICT(entry_type, ref_key) DO UPDATE SET
+                     missed_setup = 1, missed_reason = excluded.missed_reason, updated_at = excluded.updated_at""",
+                (day, reason),
+            )
+        else:
+            conn.execute(
+                "UPDATE journal_entries SET missed_setup = NULL, missed_reason = NULL WHERE entry_type = 'day' AND ref_key = ?",
+                (day,),
+            )
+            _drop_empty_journal_entry(conn, "day", day)
+        return get_day_review(day)
+
+
+def _delete_day_reviews(conn, days: list[str]):
+    if days:
+        marks = ",".join("?" * len(days))
+        conn.execute(f"DELETE FROM day_review_chips WHERE day IN ({marks})", days)
+        conn.execute(f"DELETE FROM day_reviews WHERE day IN ({marks})", days)
+
+
+def review_days(start: str, end: str) -> set[str]:
+    """Tage im Zeitraum, an denen ein Fazit steht - eine Query fuer den ganzen Monat."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT day FROM day_reviews WHERE day BETWEEN ? AND ?", (start, end)).fetchall()
+    return {r["day"] for r in rows}
+
+
+def review_chips_by_day(start: str, end: str) -> dict[str, list[dict]]:
+    """Tag -> gewaehlte Fazit-Chips (auch archivierte) fuer die Auswertung."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT dc.day, c.id, c.name, c.polarity FROM day_review_chips dc
+               JOIN review_chips c ON c.id = dc.chip_id WHERE dc.day BETWEEN ? AND ?""",
+            (start, end),
+        ).fetchall()
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r["day"], []).append(dict(id=r["id"], name=r["name"], polarity=r["polarity"]))
+    return out
+
+
+def _diary_sort_date(entry_type: str, ref_key: str) -> str:
+    """Datum, unter dem ein Eintrag in der Textansicht einsortiert wird:
+    Tag = Tag, KW = ihr Sonntag, Monatsziel/Review = Monatsletzter."""
+    if entry_type == "week":
+        y, w = ref_key.split("-W")
+        return str(date.fromisocalendar(int(y), int(w), 7))
+    if entry_type in ("month", "review"):
+        y, m = map(int, ref_key.split("-"))
+        nxt = date(y + (m == 12), m % 12 + 1, 1)
+        return str(nxt - timedelta(days=1))
+    return ref_key
+
+
+def _reviews_for(conn, days: list[str]) -> dict[str, dict]:
+    """Tag -> Fazit (Texte, Anzahlen, Chips) fuer viele Tage in zwei Queries."""
+    if not days:
+        return {}
+    marks = ",".join("?" * len(days))
+    out = {r["day"]: dict(r, chips=[]) for r in conn.execute(
+        f"SELECT * FROM day_reviews WHERE day IN ({marks})", days)}
+    for r in conn.execute(
+            f"""SELECT dc.day, c.id, c.name, c.polarity, c.archived FROM day_review_chips dc
+                JOIN review_chips c ON c.id = dc.chip_id WHERE dc.day IN ({marks})
+                ORDER BY c.polarity, c.position, c.id""", days):
+        if r["day"] in out:
+            out[r["day"]]["chips"].append(dict(id=r["id"], name=r["name"], polarity=r["polarity"],
+                                               archived=r["archived"]))
+    return out
+
+
+TEXTS_LIMIT = 5000
+
+
+def list_diary_texts(start: str | None = None, end: str | None = None, query: str | None = None,
+                     tag_keys: list[str] | None = None, mode: str = "all") -> tuple[list[dict], bool]:
+    """Textansicht des Journals ("Nur Text"): alle Tagebuch-Eintraege
+    (Tage, KWs, Monatsziele, Reviews) samt Tagesfazit, neueste zuerst.
+    Tage ohne Editor-Text, aber mit Fazit, zaehlen als Eintrag. Die Trade-Modi
+    (mit/ohne Trades) gelten nur fuer Tage; KW/Monat erscheinen nur bei "all".
+    Die Suche trifft auch den Fazit-Text und die Chip-Namen."""
+    if mode == "gaps":
+        return [], False
+    # Hohe Grenze: die Ansicht soll wirklich alle Eintraege zeigen (Text ist klein,
+    # Bilder liegen als Dateien, nicht im HTML).
+    days, truncated = list_journal_entries("day", start, end, query, tag_keys, mode, limit=TEXTS_LIMIT)
+    by_day = {e["ref_key"]: e for e in days}
+    with get_conn() as conn:
+        # Tage, die nur ueber das Fazit dazukommen (kein Editor-Eintrag oder
+        # die Suche trifft nur das Fazit). Mit Tag-Filter nicht: Fazit hat keine Tags.
+        extra: list[str] = []
+        if not tag_keys:
+            parts, params = ["1 = 1"], []
+            if start:
+                parts.append("r.day >= ?")
+                params.append(start)
+            if end:
+                parts.append("r.day <= ?")
+                params.append(end)
+            if query:
+                like = f"%{query}%"
+                parts.append("""(r.good_text LIKE ? OR r.bad_text LIKE ? OR r.day IN (
+                    SELECT dc.day FROM day_review_chips dc JOIN review_chips c ON c.id = dc.chip_id
+                    WHERE c.name LIKE ?))""")
+                params += [like, like, like]
+            extra = [r["day"] for r in conn.execute(
+                f"SELECT r.day FROM day_reviews r WHERE {' AND '.join(parts)}", params)
+                if r["day"] not in by_day]
+        if extra:
+            totals = _day_totals(extra)
+            marks = ",".join("?" * len(extra))
+            stored = {r["ref_key"]: dict(r) for r in conn.execute(
+                f"SELECT * FROM journal_entries WHERE entry_type = 'day' AND ref_key IN ({marks})", extra)}
+            for d in extra:
+                st = totals.get(d)
+                if (mode == "with_trades" and not st) or (mode == "without_trades" and st):
+                    continue
+                e = stored.get(d) or dict(id=None, entry_type="day", ref_key=d, title="", content_html="",
+                                          plain_text="", rating=None, missed_setup=None, missed_reason=None)
+                e["day_stats"] = st
+                by_day[d] = e
+        reviews = _reviews_for(conn, list(by_day))
+    items = []
+    for d, e in by_day.items():
+        e["review"] = reviews.get(d)
+        items.append(e)
+    if mode == "all":
+        for t in ("week", "month", "review"):
+            entries, more = list_journal_entries(t, None, None, query, tag_keys, limit=TEXTS_LIMIT)
+            truncated = truncated or more
+            for e in entries:
+                sd = _diary_sort_date(t, e["ref_key"])
+                if (start and sd < start) or (end and sd > end):
+                    continue
+                e["review"] = None
+                items.append(e)
+    for e in items:
+        e["sort_date"] = _diary_sort_date(e["entry_type"], e["ref_key"])
+        e.setdefault("tags", [])
+    items.sort(key=lambda e: (e["sort_date"], e["entry_type"] == "day"), reverse=True)
+    return items, truncated
 
 
 def _journal_gaps(start: str | None, end: str | None, limit: int) -> list[dict]:
@@ -1819,6 +2128,9 @@ def delete_journal_in(start_day: str, end_day: str, period_refs: list[tuple[str,
     where, params = _journal_period_clause(start_day, end_day, period_refs)
     with get_conn() as conn:
         ids = [r["id"] for r in conn.execute(f"SELECT id FROM journal_entries WHERE {where}", params)]
+        if not dry_run:
+            _delete_day_reviews(conn, [r["day"] for r in conn.execute(
+                "SELECT day FROM day_reviews WHERE day BETWEEN ? AND ?", (start_day, end_day))])
         if ids and not dry_run:
             marks = ",".join("?" * len(ids))
             conn.execute(f"DELETE FROM journal_tags WHERE entry_id IN ({marks})", ids)

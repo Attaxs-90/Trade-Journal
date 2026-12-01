@@ -225,6 +225,8 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
 
     meta = db.journal_meta(str(start), str(end),
                            [("week", r) for r in week_refs] + [("month", month_ref), ("review", month_ref)])
+    reviewed = db.review_days(str(start), str(end))
+    review_since = db.get_app_setting("day_review_since") or "9999"
     media_days = media.day_counts(str(start), str(end))
     media_refs = media.ref_counts([("week", r) for r in week_refs] + [("month", month_ref), ("review", month_ref)])
     news: dict[str, list[dict]] = {}
@@ -261,6 +263,8 @@ def build_month(year: int, month: int, account_keys=None, tag_keys=None, tag_log
                 rating=entry["rating"] if entry else None,
                 news=news.get(key, []), is_today=key == today, is_future=key > today,
                 media=media_days.get(key),
+                # Pflicht-Fazit fehlt: nur Handelstage ab Einfuehrung, nicht in der Zukunft
+                needs_review=bool(st) and key not in reviewed and review_since <= key <= today,
             ))
         _merge(month_stats, week_stats)
         if not days and (monday + timedelta(days=3)).month != month:

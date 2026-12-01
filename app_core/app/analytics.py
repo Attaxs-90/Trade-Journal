@@ -148,6 +148,15 @@ def _bucket_missed_setup(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
     return [("yes", "Verpasst: ohne Grund", 1 + len(keys))]
 
 
+def _bucket_review_chip(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
+    """Trades nach den Chips des Tagesfazits (gut/schlecht). Ein Trade zaehlt
+    zu jedem Chip seines Tages - wie bei Trade-Tags."""
+    chips = ctx["review_chips"].get(t["day"])
+    if not chips:
+        return [("none", "Kein Fazit-Chip", 9999)]
+    return [(str(c["id"]), ("Gut: " if c["polarity"] == "good" else "Fehler: ") + c["name"], c["id"]) for c in chips]
+
+
 def _bucket_rules(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
     """Regel-Einhaltung am Trade selbst (trade_rule_status), nicht das
     Tagesjournal wie followed_plan - gleiche Ableitung wie "Plan befolgt" auf
@@ -177,6 +186,7 @@ DIMENSIONS: dict[str, dict] = {
     "followed_plan": {"label": "Plan befolgt (Tagesjournal)", "bucket": _bucket_followed_plan, "sort": "sort_key"},
     "missed_setup": {"label": "Setup nicht genommen (Tagesjournal)", "bucket": _bucket_missed_setup, "sort": "sort_key"},
     "rules": {"label": "Regeln eingehalten (Trade)", "bucket": _bucket_rules, "sort": "sort_key"},
+    "review_chip": {"label": "Tagesfazit (gut/Fehler)", "bucket": _bucket_review_chip, "sort": "net_desc"},
 }
 
 # Kennzeichnet Dimensionen, die Journal-Tagesdaten brauchen - baut build_context()
@@ -194,12 +204,17 @@ def build_context(trades: list[dict], dimension: str | None = None) -> dict:
         strategies = {s["id"]: s["name"] for s in db.list_strategies(include_archived=True)}
         journal: dict = {}
         rules: dict = {}
+        review_chips: dict = {}
+        if trades and dimension in (None, "review_chip"):
+            days = [t["day"] for t in trades]
+            review_chips = db.review_chips_by_day(min(days), max(days))
         if trades and (dimension is None or dimension in JOURNAL_DIMENSIONS):
             days = [t["day"] for t in trades]
             journal = db.journal_day_details(min(days), max(days))
         if trades and dimension in (None, "rules"):
             rules = db.trade_rule_compliance()
-        return {"accounts": accounts, "strategies": strategies, "journal": journal, "rules": rules}
+        return {"accounts": accounts, "strategies": strategies, "journal": journal, "rules": rules,
+                "review_chips": review_chips}
 
 
 def r_multiple(t: dict) -> float | None:
