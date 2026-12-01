@@ -18,6 +18,10 @@ Rechner unter `http://127.0.0.1:8420` — es werden keine Daten irgendwohin
 2. Vorausgesetzt: [Python](https://www.python.org/downloads/) ist installiert
    (beim Installieren den Haken bei "Add python.exe to PATH" setzen).
 3. Auf `start.bat` doppelklicken.
+4. Optional: `app_core\Verknuepfungen_erstellen.bat` einmal doppelklicken – legt
+   „Trade Journal“ mit eigenem Icon auf Desktop und im Startmenü an (von dort
+   an die Taskleiste anheftbar). Das Serverfenster startet dann minimiert und
+   muss mitlaufen; schließen beendet die App.
 
 Ausführliche Anleitung, Updates, Datenablage und Fehlerbehebung stehen in
 [app_core/README.md](app_core/README.md).
