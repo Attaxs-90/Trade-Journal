@@ -10,6 +10,7 @@ verwendet, statt Duplikate je Auswertung.
 """
 
 from datetime import date, datetime as dt
+from statistics import median
 
 from . import db
 
@@ -136,16 +137,15 @@ def _bucket_followed_plan(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
 
 def _bucket_missed_setup(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
     """Trades von Tagen, an denen ein Setup gesehen, aber nicht genommen wurde -
-    aufgeschluesselt nach Grund. Tage ganz ohne Trade tauchen hier nicht auf
+    aufgeschluesselt nach Grund (bei mehreren zaehlt der Trade zu jedem). Tage ganz ohne Trade tauchen hier nicht auf
     (die Auswertung laeuft ueber Trades); sie zeigt der Kalender."""
     j = ctx["journal"].get(t["day"])
     if not j or not j["missed_setup"]:
         return [("no", "Nicht markiert", 0)]
-    reason = j["missed_reason"]
-    keys = list(db.MISSED_REASONS)
-    if reason in db.MISSED_REASONS:
-        return [(reason, f"Verpasst: {db.MISSED_REASONS[reason]}", 1 + keys.index(reason))]
-    return [("yes", "Verpasst: ohne Grund", 1 + len(keys))]
+    if not j["missed_reason"]:
+        return [("yes", "Verpasst: ohne Grund", 9999)]
+    order = ctx["missed_reasons"]
+    return [(f"reason:{name}", f"Verpasst: {name}", 1 + order.get(name, 9000)) for name in j["missed_reason"].split("\n")]
 
 
 def _bucket_review_chip(t: dict, ctx: dict) -> list[tuple[str, str, object]]:
@@ -204,6 +204,9 @@ def build_context(trades: list[dict], dimension: str | None = None) -> dict:
         strategies = {s["id"]: s["name"] for s in db.list_strategies(include_archived=True)}
         journal: dict = {}
         rules: dict = {}
+        missed_reasons: dict = {}
+        if trades and dimension in (None, "missed_setup"):
+            missed_reasons = {r["name"]: i for i, r in enumerate(db.list_missed_reasons(include_archived=True))}
         review_chips: dict = {}
         if trades and dimension in (None, "review_chip"):
             days = [t["day"] for t in trades]
@@ -214,7 +217,7 @@ def build_context(trades: list[dict], dimension: str | None = None) -> dict:
         if trades and dimension in (None, "rules"):
             rules = db.trade_rule_compliance()
         return {"accounts": accounts, "strategies": strategies, "journal": journal, "rules": rules,
-                "review_chips": review_chips}
+                "review_chips": review_chips, "missed_reasons": missed_reasons}
 
 
 def r_multiple(t: dict) -> float | None:
@@ -335,6 +338,47 @@ def pnl_distribution(trades: list[dict], bins: int = 10, metric: str = "net") ->
         "largest_win": round(max(nets), 2),
         "largest_loss": round(min(nets), 2),
     }
+
+
+def followup_summary(trades: list[dict]) -> dict:
+    """Nachlauf nach dem Exit (siehe followup.py) fuer alle / Gewinner /
+    Verlierer und 2-5 Kerzen. trades mit followup-Feldern aus der DB; total =
+    NinjaTrader-Trades im Filter, covered = davon mit Kursdaten."""
+    total = 0
+    groups = {"all": [], "wins": [], "losses": []}
+    for t in trades:
+        if not t["followup_possible"]:
+            continue
+        total += 1
+        if not t["followup"]:
+            continue
+        steps = t["followup"]["steps"]
+        groups["all"].append(steps)
+        if t["net_usd"] > 0:
+            groups["wins"].append(steps)
+        elif t["net_usd"] < 0:
+            groups["losses"].append(steps)
+
+    def summarize(rows: list) -> dict:
+        result = []
+        for n in range(2, 6):
+            column = [steps[n - 1] for steps in rows]
+            if not column:
+                break
+            favs = [s["fav"] for s in column]
+            closes = [s["close"] for s in column]
+            result.append({
+                "n": n,
+                "avg_fav": round(sum(favs) / len(favs), 2),
+                "median_fav": round(median(favs), 2),
+                "avg_close": round(sum(closes) / len(closes), 2),
+                "pct_close_pos": round(100 * sum(c > 0 for c in closes) / len(closes), 1),
+                "sum_close_usd": round(sum(s["close_usd"] or 0 for s in column), 2),
+            })
+        return {"count": len(rows), "steps": result}
+
+    return {"total": total, "covered": len(groups["all"]),
+            "groups": {key: summarize(rows) for key, rows in groups.items()}}
 
 
 def equity_and_drawdown(days: list[dict], start_balance: float) -> dict:

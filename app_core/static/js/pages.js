@@ -11,7 +11,7 @@
    der Seitenbereich, die Liste bleibt stehen (schnell wie in OneNote). */
 
 import { monthLabel } from './calendar.js';
-import { api, cls, escapeHtml, fmtSigned, state, withFilter, writeStored } from './core.js';
+import { api, bindUnitToggle, cls, escapeHtml, fmtSigned, resultUnit, state, withFilter, writeStored } from './core.js';
 import { confirmDelete, promptDialog } from './dialogs.js';
 import { mountJournalEditor } from './journal.js';
 import { flushDayReview, mountDayReview } from './review.js';
@@ -37,7 +37,6 @@ const MONTH_NAMES = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli
 function readStoredString(key, fallback) {
   try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
 }
-let unit = readStoredString("pageUnit", "usd");
 // Betraege neben Jahren/Monaten in der Sidebar - abschaltbar (roher String wie theme).
 let showSectionResults = readStoredString("sectionsShowResults", "true") !== "false";
 function readExpanded() {
@@ -92,6 +91,7 @@ function signed(n, decimals) {
    Risiko - ein Sternchen zeigt, wenn das nicht alle Trades waren. */
 function fmtResult(st) {
   if (!st || !st.trades) return { text: "", cls: "", title: "" };
+  const unit = resultUnit();
   if (unit === "r") {
     if (st.r === null || st.r === undefined) return { text: "–", cls: "muted", title: "Kein Risiko hinterlegt" };
     return { text: signed(st.r, 1) + "R" + (st.r_complete ? "" : "*"), cls: cls(st.r),
@@ -103,6 +103,7 @@ function fmtResult(st) {
 /* Wochenergebnis in der gewaehlten Einheit (fuer die Einfaerbung der KW-Zeile). */
 function unitValue(st) {
   if (!st || !st.trades) return 0;
+  const unit = resultUnit();
   if (unit === "r") return st.r || 0;
   return unit === "pts" ? st.points : st.net;
 }
@@ -358,19 +359,10 @@ async function ensureView() {
   state.currentDay = null;
   setActiveNav("");
   await mountView("tpl-pages");
-  document.getElementById("page-unit-toggle").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-unit]");
-    if (!btn) return;
-    unit = btn.dataset.unit;
-    try { localStorage.setItem("pageUnit", unit); } catch { /* nur fuer diese Sitzung */ }
-    paintUnitToggle();
+  bindUnitToggle(document.getElementById("page-unit-toggle"), () => {
     renderSections();
     if (P.kind === "diary") { renderDiaryList(); if (P.target) renderCanvas(P.target, true); }
   });
-  paintUnitToggle();
-}
-function paintUnitToggle() {
-  document.querySelectorAll("#page-unit-toggle [data-unit]").forEach(b => b.classList.toggle("active", b.dataset.unit === unit));
 }
 
 /* Oeffnet eine Seite. opts.openFirst: bei Monat ohne konkrete Seite die

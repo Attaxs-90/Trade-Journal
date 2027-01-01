@@ -264,6 +264,12 @@ const TRADE_CARD_FIELDS = [
   { key: "exit_price", label: "Exit", render: (t) => fmtNum(t.exit_price) },
   { key: "points", label: "Punkte", render: (t) => `<span class="${cls(t.points)}">${fmtSigned(t.points, 2)}</span>` },
   { key: "net_usd", label: "Netto $", render: (t) => `<span class="${cls(t.net_usd)}">${fmtSigned(t.net_usd)} $</span>` },
+  { key: "followup", label: "Nachlauf", render: (t) => {
+    if (!t.followup) return "–";
+    const steps = t.followup.steps;
+    const title = "Nach dem Exit noch weiter gelaufen: " + steps.map(s => `${s.n} ${s.n === 1 ? "Kerze" : "Kerzen"} +${fmtNum(s.fav, 2)}`).join(", ") + " Punkte";
+    return `<span title="${escapeHtml(title)}">+${fmtNum(steps[steps.length - 1].fav, 1)} Pkt</span>`;
+  } },
   { key: "strategy", label: "Strategie", render: (t, ctx) => {
     if (!t.strategy_id) return "–";
     const name = ctx.strategyNames.get(String(t.strategy_id)) || "?";

@@ -2,7 +2,7 @@ import calendar
 from collections import defaultdict
 from datetime import date, timedelta, datetime as dt
 
-from . import db
+from . import db, diary
 
 WEEKDAY_NAMES = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
@@ -247,6 +247,7 @@ def build_month_payload(year: int, month: int, account_keys: list[str] | None = 
     image_days = db.days_with_images(str(start), str(end))
 
     day_rows = []
+    month_r = diary._empty_stats()
     for day_num in range(1, days_in_month + 1):
         d = date(year, month, day_num)
         trades = trades_by_day.get(str(d), [])
@@ -255,6 +256,13 @@ def build_month_payload(year: int, month: int, account_keys: list[str] | None = 
             row = dict(date=str(d), points=st["total_points"], net=st["total_net"], trades=st["trade_count"])
         else:
             row = dict(date=str(d), points=0.0, net=0.0, trades=0)
+        # R wie im Tagebuch (nur Trades mit Risiko, r_complete fuer das Sternchen)
+        r_stats = diary._empty_stats()
+        for t in trades:
+            diary._add(r_stats, t)
+        diary._merge(month_r, r_stats)
+        r_final = diary._final(r_stats)
+        row["r"], row["r_complete"] = r_final["r"], r_final["r_complete"]
         entry = journal.get(str(d))
         row["has_journal"] = entry is not None
         row["journal_rating"] = entry["rating"] if entry else None
@@ -264,6 +272,7 @@ def build_month_payload(year: int, month: int, account_keys: list[str] | None = 
         day_rows.append(row)
 
     traded = [d for d in day_rows if d["trades"] > 0]
+    month_r = diary._final(month_r)
     return dict(
         year=year,
         month=month,
@@ -274,4 +283,6 @@ def build_month_payload(year: int, month: int, account_keys: list[str] | None = 
         total_points=round(sum(d["points"] for d in traded), 2),
         total_trades=sum(d["trades"] for d in traded),
         trading_days=len(traded),
+        total_r=month_r["r"],
+        total_r_complete=month_r["r_complete"],
     )

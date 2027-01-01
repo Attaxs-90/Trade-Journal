@@ -17,7 +17,7 @@ export function tagChipHtml(tag) {
   return `<span class="tag-chip" style="background:${safeColor(tag.color)};color:${tagTextColor(safeColor(tag.color))}" title="${title}">${groupHtml}${escapeHtml(tag.name)}</span>`;
 }
 
-export function renderTradeTagCell(cell, trade) {
+export function renderTradeTagCell(cell, trade, onChange) {
   cell.innerHTML = (trade.tags || []).map(tagChipHtml).join("");
   const addBtn = document.createElement("button");
   addBtn.type = "button";
@@ -26,12 +26,12 @@ export function renderTradeTagCell(cell, trade) {
   addBtn.textContent = "+";
   addBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    openTagPopover(addBtn, trade, cell);
+    openTagPopover(addBtn, trade, cell, onChange);
   });
   cell.appendChild(addBtn);
 }
 
-async function openTagPopover(button, trade, cell) {
+async function openTagPopover(button, trade, cell, onChange) {
   const tags = await getTags();
   const popover = document.getElementById("tag-popover");
   const list = document.getElementById("tag-popover-list");
@@ -60,7 +60,8 @@ async function openTagPopover(button, trade, cell) {
           body: JSON.stringify({ tag_ids: tagIds }),
         });
         trade.tags = tags.filter(t => tagIds.includes(t.id));
-        renderTradeTagCell(cell, trade);
+        renderTradeTagCell(cell, trade, onChange);
+        onChange?.();
       });
     });
   }

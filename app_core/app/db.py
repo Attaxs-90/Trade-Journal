@@ -1,3 +1,4 @@
+import json
 import re
 import shutil
 import sqlite3
@@ -6,7 +7,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from .config import DB_PATH, DATA_DIR
+from .config import DB_PATH, DATA_DIR, point_value_for
 
 BACKUP_DIR = DATA_DIR / "backups"
 BACKUP_DIR.mkdir(exist_ok=True)
@@ -479,7 +480,7 @@ MIGRATIONS: list[str] = [
         updated_at TEXT NOT NULL
     )""",                                                                # -> Version 51
     # Tagesjournal: Setup gesehen, aber nicht genommen (1 = ja, NULL = keine Aussage),
-    # dazu ein optionaler Grund aus MISSED_REASONS.
+    # dazu optionale Gruende (Liste: Tabelle missed_reasons).
     "ALTER TABLE journal_entries ADD COLUMN missed_setup INTEGER",       # -> Version 52
     "ALTER TABLE journal_entries ADD COLUMN missed_reason TEXT",         # -> Version 53
     # Auto-Risiko aus Standard-SL (siehe apply_default_risk): Standard je Konto,
@@ -531,18 +532,37 @@ MIGRATIONS: list[str] = [
     # Ab diesem Tag gilt das Fazit als Pflicht - aeltere Handelstage ohne Fazit
     # werden nicht als fehlend markiert.
     "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('day_review_since', date('now', 'localtime'))",  # -> Version 62
+    # Gruende fuer "Setup nicht genommen": erweiterbare Liste statt fester
+    # Schluessel. journal_entries.missed_reason enthaelt ab hier die Namen der
+    # gewaehlten Gruende, einer je Zeile (siehe _clean_missed_reasons).
+    """CREATE TABLE IF NOT EXISTS missed_reasons (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        archived INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0
+    )""",                                                                # -> Version 63
+    """INSERT OR IGNORE INTO missed_reasons (name, position) VALUES
+         ('Angst', 1), ('Zweifel am Setup', 2), ('Nach Verlust', 3),
+         ('Abgelenkt / zu spät', 4), ('Sonstiges', 5)""",                # -> Version 64
+    """UPDATE journal_entries SET missed_reason = CASE missed_reason
+         WHEN 'angst' THEN 'Angst' WHEN 'zweifel' THEN 'Zweifel am Setup'
+         WHEN 'nach_verlust' THEN 'Nach Verlust' WHEN 'abgelenkt' THEN 'Abgelenkt / zu spät'
+         WHEN 'sonstiges' THEN 'Sonstiges' ELSE missed_reason END
+       WHERE missed_reason IS NOT NULL""",                               # -> Version 65
+    # Nachlauf (siehe app/followup.py): Kerzenlaenge des Charts je Konto und das
+    # Ergebnis je Trade. exit_time/exit_price/candle_seconds sind der Stand, mit
+    # dem gerechnet wurde - passen sie nicht mehr, gilt die Zeile nicht.
+    "ALTER TABLE broker_accounts ADD COLUMN candle_seconds INTEGER DEFAULT 60",  # -> Version 66
+    """CREATE TABLE IF NOT EXISTS trade_followups (
+        trade_id INTEGER PRIMARY KEY,
+        exit_time TEXT,
+        exit_price REAL,
+        candle_seconds INTEGER,
+        steps TEXT NOT NULL,
+        source TEXT,
+        computed_at TEXT
+    )""",                                                                # -> Version 67
 ]
-
-# Gruende fuer ein nicht genommenes Setup: Schluessel -> Anzeigename. Die
-# Anzeigenamen stehen fuer die Auswertung hier, das Frontend (core.js,
-# MISSED_REASONS) spiegelt sie fuer die Auswahl - beide Listen zusammen aendern.
-MISSED_REASONS = {
-    "angst": "Angst",
-    "zweifel": "Zweifel am Setup",
-    "nach_verlust": "Nach Verlust",
-    "abgelenkt": "Abgelenkt / zu spät",
-    "sonstiges": "Sonstiges",
-}
 
 
 # Wiederverwendung der Verbindung innerhalb eines Aufrufs: viele Funktionen hier
@@ -736,7 +756,7 @@ def list_accounts(include_archived: bool = False) -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, name, platform, login, server, last_sync, starting_balance, synced_balance, sync_path, archived, "
-            "daily_loss_limit, max_loss_limit, default_sl_points "
+            "daily_loss_limit, max_loss_limit, default_sl_points, candle_seconds "
             f"FROM broker_accounts {where} ORDER BY name"
         ).fetchall()
     return [dict(r) for r in rows]
@@ -910,6 +930,7 @@ def delete_trade(trade_id: int) -> list[dict]:
         conn.execute("DELETE FROM images WHERE trade_id = ?", (trade_id,))
         conn.execute("DELETE FROM trade_tags WHERE trade_id = ?", (trade_id,))
         conn.execute("DELETE FROM trade_rule_status WHERE trade_id = ?", (trade_id,))
+        conn.execute("DELETE FROM trade_followups WHERE trade_id = ?", (trade_id,))
         conn.execute("DELETE FROM trades WHERE id = ?", (trade_id,))
     delete_journal_entry("trade", str(trade_id))
     return images
@@ -1252,6 +1273,80 @@ def _attach_journal_flags(trades: list[dict]) -> list[dict]:
     return trades
 
 
+# Ein Nachlauf gilt nur, solange er zum aktuellen Exit und zur Kerzenlaenge des
+# Kontos passt (insert_trades() kann einen Trade nachtraeglich erweitern).
+_FOLLOWUP_JOIN = """FROM trades t
+    LEFT JOIN broker_accounts b ON b.id = t.account_id
+    LEFT JOIN trade_followups f ON f.trade_id = t.id AND f.candle_seconds = b.candle_seconds
+        AND f.exit_time = t.exit_time AND f.exit_price = t.exit_price"""
+
+
+def open_followups(account_id: int) -> list[dict]:
+    """Trades des Kontos ohne gueltigen Nachlauf, nach Exit-Zeit."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""SELECT t.id, t.instrument, t.direction, t.exit_time, t.exit_price {_FOLLOWUP_JOIN}
+                WHERE t.account_id = ? AND f.trade_id IS NULL ORDER BY t.exit_time""",
+            (account_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_followups(rows: list[tuple]):
+    """rows: (trade_id, exit_time, exit_price, candle_seconds, steps, source)."""
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO trade_followups "
+            "(trade_id, exit_time, exit_price, candle_seconds, steps, source, computed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(i, et, ep, c, json.dumps(steps), src, now) for i, et, ep, c, steps, src in rows],
+        )
+
+
+def set_candle_seconds(account_id: int, candle_seconds: int):
+    with get_conn() as conn:
+        conn.execute("UPDATE broker_accounts SET candle_seconds = ? WHERE id = ?", (candle_seconds, account_id))
+
+
+def _attach_followups(trades: list[dict]) -> list[dict]:
+    """Setzt followup (None oder Nachlauf samt $/R) und followup_possible
+    (NinjaTrader-Trade) je Trade - eine Query fuer alle, wie _attach_tags()."""
+    if not trades:
+        return trades
+    ids = [t["id"] for t in trades]
+    placeholders = ",".join("?" for _ in ids)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""SELECT t.id, b.platform, f.candle_seconds, f.source, f.steps {_FOLLOWUP_JOIN}
+                WHERE t.id IN ({placeholders})""",
+            ids,
+        ).fetchall()
+    by_id = {r["id"]: r for r in rows}
+    point_values: dict[str, float | None] = {}
+    for t in trades:
+        row = by_id[t["id"]]
+        t["followup_possible"] = t["source"] == "ninjatrader" or row["platform"] == "ninjatrader"
+        t["followup"] = None
+        if row["steps"] is None:
+            continue
+        instrument = t["instrument"]
+        if instrument not in point_values:
+            try:
+                point_values[instrument] = point_value_for(instrument)
+            except ValueError:
+                point_values[instrument] = None
+        pv = point_values[instrument]
+        risk = t["risk_usd"] if t["risk_usd"] and t["risk_usd"] > 0 else None
+        steps = json.loads(row["steps"])
+        for step in steps:
+            for key in ("fav", "close"):
+                usd = None if pv is None else round(step[key] * pv * (t["volume"] or 1), 2)
+                step[key + "_usd"] = usd
+                step[key + "_r"] = None if usd is None or risk is None else round(usd / risk, 2)
+        t["followup"] = {"candle_seconds": row["candle_seconds"], "source": row["source"], "steps": steps}
+    return trades
+
+
 def list_trades(account_keys: list[str] | None = None, tag_keys: list[str] | None = None, tag_logic: str = "or",
                  offset: int = 0, limit: int = 50, sort: str = "day", direction: str = "desc",
                  strategy_keys: list[str] | None = None) -> tuple[list[dict], int]:
@@ -1267,7 +1362,7 @@ def list_trades(account_keys: list[str] | None = None, tag_keys: list[str] | Non
                ORDER BY {sort_col} {sort_dir}, entry_time {sort_dir}, id {sort_dir} LIMIT ? OFFSET ?""",
             params + [limit, offset],
         ).fetchall()
-        trades = _attach_tags([dict(r) for r in rows])
+        trades = _attach_followups(_attach_tags([dict(r) for r in rows]))
         return _attach_journal_flags(_attach_image_flags(trades)), total
 
 
@@ -1276,7 +1371,7 @@ def get_trade(trade_id: int) -> dict | None:
         row = conn.execute("SELECT * FROM trades WHERE id = ?", (trade_id,)).fetchone()
         if not row:
             return None
-        return _attach_image_flags(_attach_tags([dict(row)]))[0]
+        return _attach_followups(_attach_image_flags(_attach_tags([dict(row)])))[0]
 
 
 def get_images_for_trade(trade_id: int) -> list[dict]:
@@ -1334,7 +1429,7 @@ def get_day_trades(day: str, account_keys: list[str] | None = None, tag_keys: li
             f"SELECT * FROM trades WHERE day = ? {where} ORDER BY entry_time ASC",
             [day] + params,
         ).fetchall()
-        return _attach_tags([dict(r) for r in rows])
+        return _attach_followups(_attach_tags([dict(r) for r in rows]))
 
 
 def _trade_filters_ranged(account_keys: list[str] | None, tag_keys: list[str] | None,
@@ -1356,7 +1451,7 @@ def _trade_filters_ranged(account_keys: list[str] | None, tag_keys: list[str] | 
 
 def list_trades_for_analytics(account_keys: list[str] | None = None, tag_keys: list[str] | None = None,
                                tag_logic: str = "or", start: str | None = None, end: str | None = None,
-                               strategy_keys: list[str] | None = None) -> list[dict]:
+                               strategy_keys: list[str] | None = None, with_followup: bool = False) -> list[dict]:
     """Wie get_trades_in_range(), aber mit optionalen statt Pflicht-Datumsgrenzen -
     Basis fuer die Auswertungsseite, die wahlweise die komplette Historie oder
     einen frei gewaehlten Zeitraum je Widget auswertet. Tags werden direkt
@@ -1367,7 +1462,8 @@ def list_trades_for_analytics(account_keys: list[str] | None = None, tag_keys: l
         rows = conn.execute(
             f"SELECT * FROM trades {where} ORDER BY day ASC, entry_time ASC", params
         ).fetchall()
-        return _attach_tags([dict(r) for r in rows])
+        trades = _attach_tags([dict(r) for r in rows])
+        return _attach_followups(trades) if with_followup else trades
 
 
 # Export-Felder: nur echte, vom Broker uebertragene Datenpunkte plus die drei
@@ -1676,12 +1772,12 @@ def _drop_empty_journal_entry(conn, entry_type: str, ref_key: str):
 def upsert_journal_entry(entry_type: str, ref_key: str, title: str = "", content_html: str = "",
                           plain_text: str = "", rating: int | None = None, mood: int | None = None,
                           followed_plan: int | None = None, tag_ids: list[int] | None = None,
-                          missed_setup: bool | None = None, missed_reason: str | None = None) -> dict | None:
+                          missed_setup: bool | None = None, missed_reasons: list[str] | None = None) -> dict | None:
     """Legt einen Eintrag an oder aktualisiert ihn; ein komplett leerer Eintrag
     verschwindet (_drop_empty_journal_entry). missed_setup=None laesst die
     Markierung unveraendert - sie gehoert inzwischen zum Tagesfazit
-    (save_day_review), der Editor schickt sie nicht mehr mit. missed_reason gilt
-    nur zusammen mit missed_setup und nur, wenn er in MISSED_REASONS steht."""
+    (save_day_review), der Editor schickt sie nicht mehr mit. missed_reasons gilt
+    nur zusammen mit missed_setup (siehe _clean_missed_reasons)."""
     tag_ids = tag_ids or []
     with get_conn() as conn:
         if missed_setup is None:
@@ -1692,7 +1788,7 @@ def upsert_journal_entry(entry_type: str, ref_key: str, title: str = "", content
             missed, reason = (old["missed_setup"], old["missed_reason"]) if old else (None, None)
         else:
             missed = 1 if missed_setup else None
-            reason = missed_reason if missed and missed_reason in MISSED_REASONS else None
+            reason = _clean_missed_reasons(conn, missed_reasons) if missed else None
         conn.execute(
             """INSERT INTO journal_entries
                  (entry_type, ref_key, title, content_html, plain_text, rating, mood,
@@ -1722,7 +1818,7 @@ def upsert_journal_entry(entry_type: str, ref_key: str, title: str = "", content
 
 # --- Tagesfazit ---------------------------------------------------------------
 # Pflichtnotiz ueber der Trade-Liste: was lief gut, was lief schlecht, dazu
-# Schnellauswahl-Chips. "Setup nicht genommen" (Markierung + Grund) liegt aus
+# Schnellauswahl-Chips. "Setup nicht genommen" (Markierung + Gruende) liegt aus
 # Kompatibilitaet mit Auswertung/Kalender weiter in journal_entries, wird aber
 # hier mitgespeichert; die Anzahlen (Win/BE/Loss) liegen in day_reviews.
 
@@ -1762,6 +1858,43 @@ def archive_review_chip(chip_id: int):
         conn.execute("UPDATE review_chips SET archived = 1 WHERE id = ?", (chip_id,))
 
 
+def list_missed_reasons(include_archived: bool = False) -> list[dict]:
+    where = "" if include_archived else "WHERE archived = 0"
+    with get_conn() as conn:
+        rows = conn.execute(f"SELECT * FROM missed_reasons {where} ORDER BY position, id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_missed_reason(name: str) -> dict:
+    """Wie add_review_chip(): ein vorhandener (auch archivierter) Grund wird
+    zurueckgeholt statt doppelt angelegt."""
+    name = " ".join(name.split())  # ohne Zeilenumbruch - der trennt die Gruende in missed_reason
+    if not name:
+        raise ValueError("Ungueltiger Grund")
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO missed_reasons (name, position)
+               VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM missed_reasons))
+               ON CONFLICT(name) DO UPDATE SET archived = 0""",
+            (name,),
+        )
+        return dict(conn.execute("SELECT * FROM missed_reasons WHERE name = ?", (name,)).fetchone())
+
+
+def archive_missed_reason(reason_id: int):
+    """Loeschen = archivieren: Tage, an denen der Grund gewaehlt war, behalten ihn."""
+    with get_conn() as conn:
+        conn.execute("UPDATE missed_reasons SET archived = 1 WHERE id = ?", (reason_id,))
+
+
+def _clean_missed_reasons(conn, names: list[str] | None) -> str | None:
+    """Namen -> Speicherform von journal_entries.missed_reason (ein Grund je
+    Zeile, in Listenreihenfolge); unbekannte fallen weg."""
+    wanted = set(names or [])
+    known = conn.execute("SELECT name FROM missed_reasons ORDER BY position, id").fetchall() if wanted else []
+    return "\n".join(r["name"] for r in known if r["name"] in wanted) or None
+
+
 def get_day_review(day: str) -> dict:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM day_reviews WHERE day = ?", (day,)).fetchone()
@@ -1774,13 +1907,15 @@ def get_day_review(day: str) -> dict:
             "SELECT missed_setup, missed_reason FROM journal_entries WHERE entry_type = 'day' AND ref_key = ?",
             (day,),
         ).fetchone()
+        chosen = set((missed["missed_reason"] or "").split("\n")) if missed else set()
+        reasons = [x for x in list_missed_reasons(include_archived=True) if x["name"] in chosen]
     r = dict(row) if row else {}
     return dict(
         day=day, exists=bool(row),
         good_text=r.get("good_text", ""), bad_text=r.get("bad_text", ""),
         missed_win=r.get("missed_win"), missed_be=r.get("missed_be"), missed_loss=r.get("missed_loss"),
         missed_setup=bool(missed and missed["missed_setup"]),
-        missed_reason=missed["missed_reason"] if missed else None,
+        missed_reasons=reasons,
         chips=[dict(c) for c in chips],
     )
 
@@ -1790,14 +1925,13 @@ def _count(v) -> int | None:
 
 
 def save_day_review(day: str, good_text: str = "", bad_text: str = "", chip_ids: list[int] | None = None,
-                    missed_setup: bool = False, missed_reason: str | None = None,
+                    missed_setup: bool = False, missed_reasons: list[str] | None = None,
                     missed_win=None, missed_be=None, missed_loss=None) -> dict:
     """Speichert das Fazit komplett. Ist es leer, verschwindet die Zeile - der
     Tag gilt dann wieder als "Fazit fehlt". Anzahlen nur mit Markierung."""
     chip_ids = list(dict.fromkeys(chip_ids or []))
     good_text, bad_text = good_text.strip(), bad_text.strip()
     missed = 1 if missed_setup else None
-    reason = missed_reason if missed and missed_reason in MISSED_REASONS else None
     counts = [_count(v) if missed else None for v in (missed_win, missed_be, missed_loss)]
     filled = bool(good_text or bad_text or chip_ids or missed)
     with get_conn() as conn:
@@ -1824,7 +1958,7 @@ def save_day_review(day: str, good_text: str = "", bad_text: str = "", chip_ids:
                    VALUES ('day', ?, 1, ?, datetime('now'), datetime('now'))
                    ON CONFLICT(entry_type, ref_key) DO UPDATE SET
                      missed_setup = 1, missed_reason = excluded.missed_reason, updated_at = excluded.updated_at""",
-                (day, reason),
+                (day, _clean_missed_reasons(conn, missed_reasons)),
             )
         else:
             conn.execute(
@@ -2741,14 +2875,21 @@ def bulk_set_trade_strategy(trade_ids: list[int], strategy_id: int | None) -> in
         return cur.rowcount
 
 
+def trade_rule_statuses(ids: list[int]) -> dict[int, dict[str, int]]:
+    """Antworten gesammelt laden. JSON verwendet Zeichenketten als Regelschluessel."""
+    result = {}
+    if ids:
+        with get_conn() as conn:
+            for row in conn.execute(
+                f"SELECT trade_id, rule_id, followed FROM trade_rule_status WHERE trade_id IN ({','.join('?' for _ in ids)})",
+                ids,
+            ):
+                result.setdefault(row["trade_id"], {})[str(row["rule_id"])] = row["followed"]
+    return result
+
+
 def get_trade_rule_status(trade_id: int) -> dict[str, int]:
-    """rule_id (als String, damit es sauber durch JSON geht) -> 0/1.
-    Nicht enthaltene Regeln sind unbeantwortet."""
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT rule_id, followed FROM trade_rule_status WHERE trade_id = ?", (trade_id,)
-        ).fetchall()
-    return {str(r["rule_id"]): r["followed"] for r in rows}
+    return trade_rule_statuses([trade_id]).get(trade_id, {})
 
 
 def set_trade_rule_status(trade_id: int, rule_id: int, followed: bool | None) -> None:

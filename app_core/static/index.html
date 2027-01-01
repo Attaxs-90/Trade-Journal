@@ -408,6 +408,11 @@
 
     <div class="stat-grid trade-stats"></div>
 
+    <div class="card trade-followup-card" hidden>
+      <div class="card-title">Nach dem Exit</div>
+      <div class="trade-followup"></div>
+    </div>
+
     <div class="card">
       <div class="card-title">Strategie &amp; Regeln</div>
       <div class="trade-strategy-host"></div>
@@ -486,29 +491,9 @@
     <div class="page-trades">
       <div class="day-trade-list"></div>
       <div class="stat-grid day-stats"></div>
-      <details class="page-trade-details">
+      <details class="page-trade-details" open>
         <summary>Trade-Details, Strategie und Regeln</summary>
-        <div class="card day-trade-col">
-          <div class="card-title-row">
-            <div class="card-title">Trade</div>
-            <div class="card-title-actions">
-              <div class="inline-filter day-trade-field-order-filter">
-                <button type="button" class="inline-filter-toggle day-trade-field-order-toggle">Feldreihenfolge</button>
-                <div class="inline-filter-panel day-trade-field-order-panel" hidden></div>
-              </div>
-            </div>
-          </div>
-          <div class="day-trade-empty empty-state" hidden>Keine Trades an diesem Tag.</div>
-          <div class="day-trade-body" hidden>
-            <div class="day-trade-nav">
-              <button type="button" class="btn btn-secondary trade-nav-btn day-trade-prev" title="Vorheriger Trade">←</button>
-              <span class="day-trade-index"></span>
-              <button type="button" class="btn btn-secondary trade-nav-btn day-trade-next" title="Nächster Trade">→</button>
-            </div>
-            <div class="day-trade-fields"></div>
-            <div class="day-trade-strategy-host"></div>
-          </div>
-        </div>
+        <div class="day-trade-col"></div>
       </details>
     </div>
 
@@ -521,11 +506,23 @@
       <div class="image-strip day-images"></div>
     </div>
 
-    <details class="card page-obs">
-      <summary class="card-title">Beobachtungen</summary>
-      <div class="obs-grid day-observations"></div>
-    </details>
   </section>
+</template>
+
+<template id="tpl-day-cards">
+  <div class="card-title-row">
+    <div class="card-title">Trades</div>
+    <div class="card-title-actions">
+      <div class="inline-filter day-trade-field-order-filter">
+        <button type="button" class="inline-filter-toggle day-trade-field-order-toggle">Feldreihenfolge</button>
+        <div class="inline-filter-panel day-trade-field-order-panel" hidden></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="day-trade-empty empty-state" hidden>Keine Trades an diesem Tag.</div>
+
+  <div class="day-trade-body" hidden></div>
 </template>
 
 <template id="tpl-day">
@@ -537,37 +534,8 @@
     <div class="stat-grid day-stats"></div>
 
     <div class="day-layout">
-      <div class="card day-trade-col">
-        <div class="card-title-row">
-          <div class="card-title">Trades</div>
-          <div class="card-title-actions">
-            <div class="inline-filter day-trade-field-order-filter">
-              <button type="button" class="inline-filter-toggle day-trade-field-order-toggle">Feldreihenfolge</button>
-              <div class="inline-filter-panel day-trade-field-order-panel" hidden></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="day-trade-empty empty-state" hidden>Keine Trades an diesem Tag.</div>
-
-        <div class="day-trade-body" hidden>
-          <div class="day-trade-nav">
-            <button type="button" class="btn btn-secondary trade-nav-btn day-trade-prev" title="Vorheriger Trade (Pfeiltaste links)">←</button>
-            <span class="day-trade-index"></span>
-            <button type="button" class="btn btn-secondary trade-nav-btn day-trade-next" title="Nächster Trade (Pfeiltaste rechts)">→</button>
-          </div>
-
-          <div class="day-trade-fields"></div>
-          <div class="day-trade-strategy-host"></div>
-        </div>
-      </div>
-
+      <div class="day-trade-col"></div>
       <div class="day-main-col">
-        <div class="card">
-          <div class="card-title">Beobachtungen</div>
-          <div class="obs-grid day-observations"></div>
-        </div>
-
         <div class="card">
           <div class="card-title">Bilder (Tag)</div>
           <div class="image-strip day-images"></div>
@@ -735,6 +703,11 @@
         <div class="month-label">Monat</div>
         <button class="btn btn-secondary month-next">→</button>
         <button type="button" class="btn btn-secondary month-today" title="Zum aktuellen Monat springen">Heute</button>
+        <div class="page-unit-toggle month-unit-toggle" role="group" aria-label="Einheit der Ergebnisse">
+          <button type="button" data-unit="usd" title="Ergebnis in Dollar">$</button>
+          <button type="button" data-unit="r" title="Ergebnis in R (nur Trades mit Risiko)">R</button>
+          <button type="button" data-unit="pts" title="Ergebnis in Punkten">Pkt</button>
+        </div>
       </div>
     </header>
 

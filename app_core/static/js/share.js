@@ -1,15 +1,13 @@
 /* Trade als Bild-Karte teilen (Canvas) und die Trade-Karten der Tagesansicht. */
 
-import { obsTile } from './calendar.js';
 import { api, attachOutsideClose, cls, escapeHtml, fmtDate, fmtNum, fmtSigned, fmtTime, fmtVolume, makeSortable, readStoredArray, state, tile, withFilter, writeStored } from './core.js';
 import { getAccountOptions } from './filters.js';
 import { renderDayImages } from './images.js';
 import { mountJournalEditor } from './journal.js';
 import { mountView, setActiveNav } from './overview.js';
-import { fmtDuration } from './settings.js';
 import { getStrategies, renderTradeStrategyPanel } from './strategies.js';
 import { closeTagPopover, renderTradeTagCell, tagChipHtml } from './tags.js';
-import { saveTradeRisk, tradeRMultiple } from './trades.js';
+import { renderFollowup, saveTradeRisk, tradeRMultiple } from './trades.js';
 
 /* ---------- Trade teilen (Canvas-Karte) ----------
    Rendert einen Trade als Bild-Karte (Instrument, Richtung, Netto-$ oder
@@ -322,7 +320,7 @@ function closeShareModal() {
   document.getElementById("share-overlay").classList.remove("visible");
 }
 
-/* Felder der Trade-Karte in der Tagesansicht (linke Spalte) - Reihenfolge per
+/* Felder der Trade-Karte in der Tagesansicht - Reihenfolge per
    Drag & Drop einstellbar, analog TRADE_CARD_FIELDS/tradeFieldOrder auf der
    Trades-Uebersicht, aber eigene Feldliste (kein "Datum", dafuer "Kumuliert")
    und eigener localStorage-Key, da die Spaltenmengen nicht identisch sind. */
@@ -396,9 +394,6 @@ export async function openDay(day) {
   await populateDay(content, day);
 }
 
-/* opts.tradeIndex: welcher Trade der Liste in der linken Spalte angezeigt wird -
-   bleibt beim Neuladen nach Bild-Upload/Loeschen moeglichst erhalten, statt
-   immer wieder beim ersten Trade des Tages zu landen. */
 export async function populateDay(container, day, opts = {}) {
   container.querySelector(".day-title").textContent = fmtDate(day);
 
@@ -431,6 +426,8 @@ export async function populateDay(container, day, opts = {}) {
   const highIdx = cumVals.indexOf(Math.max(...cumVals));
   const lowIdx = cumVals.indexOf(Math.min(...cumVals));
 
+  container.querySelector(".day-trade-col").replaceChildren(
+    document.getElementById("tpl-day-cards").content.cloneNode(true));
   const emptyEl = container.querySelector(".day-trade-empty");
   const bodyEl = container.querySelector(".day-trade-body");
   const toggle = container.querySelector(".day-trade-field-order-toggle");
@@ -445,10 +442,8 @@ export async function populateDay(container, day, opts = {}) {
     bodyEl.hidden = false;
     toggle.hidden = false;
 
-    let activeIndex = Math.min(Math.max(opts.tradeIndex || 0, 0), data.trades.length - 1);
-
-    // Kompakte Trade-Zeilen der OneNote-Tagesseite (nur wenn das Template sie
-    // vorsieht): ein Klick waehlt den Trade fuer die Detailkarte darunter.
+    const cards = [];
+    let order = loadDayTradeFieldOrder();
     const listEl = container.querySelector(".day-trade-list");
     if (listEl) {
       listEl.innerHTML = data.trades.map((t, i) => {
@@ -457,17 +452,20 @@ export async function populateDay(container, day, opts = {}) {
             <span class="day-trade-row-time">${fmtTime(t.entry_time).slice(0, 5)}</span>
             <span class="day-trade-row-inst">${escapeHtml(t.instrument)}</span>
             <span class="day-trade-row-dir ${t.direction === "Long" ? "pos" : "neg"}">${escapeHtml(t.direction)}</span>
-            <span class="day-trade-row-meta">
-              ${t.strategy_id && strategyNames.has(t.strategy_id) ? `<span class="day-trade-row-strat">${escapeHtml(strategyNames.get(t.strategy_id))}</span>` : `<span class="day-trade-row-strat muted">ohne Strategie</span>`}
-              ${(t.tags || []).map(tagChipHtml).join("")}
-            </span>
+            <span class="day-trade-row-meta"></span>
             <span class="day-trade-row-pts ${cls(t.points)}">${fmtSigned(t.points, 1)} Pkt</span>
             <span class="day-trade-row-net ${cls(t.net_usd)}">${fmtSigned(t.net_usd)} $</span>
             <span class="day-trade-row-r ${r === null ? "muted" : cls(r)}">${r === null ? "–" : fmtSigned(r, 1) + "R"}</span>
           </button>`;
       }).join("");
       listEl.querySelectorAll(".day-trade-row").forEach(row => {
-        row.onclick = () => { activeIndex = Number(row.dataset.index); renderCard(); };
+        row.onclick = () => {
+          const details = bodyEl.closest("details");
+          if (details) details.open = true;
+          const card = cards[Number(row.dataset.index)];
+          card.focus({ preventScroll: true });
+          card.scrollIntoView({ block: "nearest" });
+        };
       });
     }
 
@@ -479,35 +477,26 @@ export async function populateDay(container, day, opts = {}) {
       span.textContent = r === null ? "–" : fmtSigned(r, 1) + "R";
     }
 
-    function renderCard() {
-      const t = data.trades[activeIndex];
-      const i = activeIndex;
-      if (listEl) listEl.querySelectorAll(".day-trade-row").forEach(row => row.classList.toggle("active", Number(row.dataset.index) === i));
-      closeTagPopover();  // gehoert sonst noch zum vorherigen Trade
+    function renderFields(t, i) {
       const cumClass = i === highIdx ? "cum-high" : (i === lowIdx ? "cum-low" : "");
       const hiLoBadge = i === highIdx ? '<span class="badge-tag">← Tageshoch</span>' : (i === lowIdx ? '<span class="badge-tag">← Tagestief</span>' : "");
       const ctx = { accountNames, cumVal: cumVals[i], cumClass, hiLoBadge, sl: data.sl_settings || {} };
 
-      container.querySelector(".day-trade-index").textContent = `Trade ${i + 1} von ${data.trades.length}`;
-      container.querySelector(".day-trade-prev").disabled = i === 0;
-      container.querySelector(".day-trade-next").disabled = i === data.trades.length - 1;
-
-      const order = loadDayTradeFieldOrder();
-      const fieldsEl = container.querySelector(".day-trade-fields");
+      const fieldsEl = cards[i].querySelector(".day-trade-fields");
       fieldsEl.innerHTML = order.map(key => {
         if (key === "tags") return `<div class="day-trade-field-row"><span class="label">Tags</span><span class="tag-cell day-trade-tag-cell"></span></div>`;
         const field = DAY_TRADE_FIELDS.find(f => f.key === key);
         return `<div class="day-trade-field-row"><span class="label">${escapeHtml(field.label)}</span><span class="value">${field.render(t, ctx)}</span></div>`;
       }).join("");
       const tagCell = fieldsEl.querySelector(".day-trade-tag-cell");
-      if (tagCell) renderTradeTagCell(tagCell, t);
+      if (tagCell) renderTradeTagCell(tagCell, t, () => updateMeta(i));
       const riskInput = fieldsEl.querySelector(".day-risk-input");
       if (riskInput) riskInput.onchange = async () => {
         const v = parseFloat(riskInput.value);
         t.risk_usd = v > 0 ? v : null;
         Object.assign(t, await saveTradeRisk(t));
         updateRowR(i);
-        renderCard();
+        renderFields(t, i);
         opts.onRiskChanged?.();
       };
       const slInput = fieldsEl.querySelector(".day-sl-input");
@@ -519,53 +508,68 @@ export async function populateDay(container, day, opts = {}) {
         });
         // Betrifft alle Trades des Kontos an diesem Tag - Risiko neu holen
         const fresh = await api(withFilter(`/api/days/${day}`));
+        data.sl_settings = fresh.sl_settings;
         const byId = new Map(fresh.trades.map(x => [x.id, x]));
         data.trades.forEach((x, j) => {
           const f = byId.get(x.id);
-          if (f) { x.risk_usd = f.risk_usd; x.risk_auto = f.risk_auto; updateRowR(j); }
+          if (!f || x.account_id !== t.account_id) return;
+          x.risk_usd = f.risk_usd;
+          x.risk_auto = f.risk_auto;
+          updateRowR(j);
+          renderFields(x, j);
         });
-        data.sl_settings = fresh.sl_settings;
-        renderCard();
         opts.onRiskChanged?.();
       };
-      // Dieselbe Komponente wie auf der Trade-Seite, nur kompakt - so laesst
-      // sich ein ganzer Handelstag ueber die Pfeile durchgehen und bewerten,
-      // ohne je die Seite zu wechseln.
-      renderTradeStrategyPanel(container.querySelector(".day-trade-strategy-host"), t, { compact: true });
     }
-    renderCard();
 
-    // .onclick statt addEventListener: diese Buttons liegen ausserhalb des
-    // per renderCard() neu befuellten Bereichs und werden bei einem erneuten
-    // populateDay()-Aufruf auf demselben Container nicht neu erzeugt -
-    // addEventListener wuerde sich sonst bei jedem Aufruf stapeln.
-    container.querySelector(".day-trade-prev").onclick = () => { if (activeIndex > 0) { activeIndex--; renderCard(); } };
-    container.querySelector(".day-trade-next").onclick = () => { if (activeIndex < data.trades.length - 1) { activeIndex++; renderCard(); } };
+    function updateMeta(i) {
+      const row = listEl?.children[i];
+      if (!row) return;
+      const t = data.trades[i];
+      const name = strategyNames.get(t.strategy_id);
+      row.querySelector(".day-trade-row-meta").innerHTML =
+        `<span class="day-trade-row-strat${name ? "" : " muted"}">${escapeHtml(name || "ohne Strategie")}</span>`
+        + (t.tags || []).map(tagChipHtml).join("");
+    }
+
+    let selected;
+    closeTagPopover();
+    data.trades.forEach((t, i) => {
+      const card = document.createElement("article");
+      card.className = "card day-trade-card";
+      card.tabIndex = -1;
+      card.innerHTML = `<h3>Trade ${i + 1} · ${escapeHtml(t.instrument)} · ${fmtTime(t.entry_time)}</h3>
+        <div class="trade-followup-card" hidden><div class="trade-followup"></div></div>
+        <div class="day-trade-fields"></div>
+        <div class="day-trade-strategy-host"></div>`;
+      card.addEventListener("focusin", () => {
+        selected?.classList.remove("active");
+        selected = listEl?.children[i];
+        selected?.classList.add("active");
+      });
+      cards.push(card);
+      bodyEl.appendChild(card);
+      updateMeta(i);
+      renderFollowup(card.querySelector(".trade-followup-card"), t, true);
+      renderFields(t, i);
+      renderTradeStrategyPanel(card.querySelector(".day-trade-strategy-host"), t, {
+        compact: true, onChange: () => updateMeta(i),
+        initial: data.rule_trees && { strategy: data.rule_trees[t.strategy_id] || null,
+          followed_plan: t.followed_plan, status: t.rule_status },
+      });
+    });
 
     toggle.onclick = (e) => {
       e.stopPropagation();
       panel.hidden = !panel.hidden;
-      if (!panel.hidden) renderDayTradeFieldOrderPanel(container, renderCard);
+      if (!panel.hidden) renderDayTradeFieldOrderPanel(container, () => {
+        order = loadDayTradeFieldOrder();
+        data.trades.forEach(renderFields);
+      });
     };
   }
 
   renderDayImages(container, day, data.images || []);
-
-  const obsCard = container.querySelector(".day-observations").closest(".card");
-  if (data.trades.length) {
-    obsCard.hidden = false;
-    container.querySelector(".day-observations").innerHTML =
-      obsTile("Ø Haltedauer", fmtDuration(s.avg_duration_sec))
-      + obsTile("Größte Pause zw. Trades", fmtDuration(s.max_gap_sec))
-      + obsTile("Richtung", `${s.long_count}x Long / ${s.short_count}x Short`)
-      + obsTile("Preisspanne", `${fmtNum(s.price_low)} – ${fmtNum(s.price_high)}`)
-      + obsTile("Erster Trade", fmtTime(data.trades[0].entry_time))
-      + obsTile("Letzter Trade", fmtTime(data.trades[data.trades.length - 1].exit_time));
-  } else {
-    // Beobachtungen sind reine Trade-Kennzahlen - an einem Tag ohne Trades
-    // (nur Bild und/oder Journal) gibt es hier nichts sinnvoll zu zeigen.
-    obsCard.hidden = true;
-  }
 
   // mountJournalEditor() steigt selbst aus, wenn der Editor fuer diesen Tag
   // schon steht - populateDay() laeuft nach jedem Bild-Upload erneut und wuerde

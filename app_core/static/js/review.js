@@ -2,7 +2,7 @@
 
    Zwei gleichwertige Seiten (was lief gut / was lief schlecht), je mit
    Schnellauswahl-Chips und einem kurzen Text; auf der Fehlerseite zusaetzlich
-   "Setup nicht genommen" samt Grund und Anzahl Win/BE/Loss. Ausgefuellt ist
+   "Setup nicht genommen" samt Gruenden (mehrere moeglich) und Anzahl Win/BE/Loss. Ausgefuellt ist
    das Fazit, sobald irgendetwas davon gesetzt ist - dann klappt die Leiste
    zusammen, sonst bleibt sie rot (an Handelstagen).
 
@@ -10,7 +10,7 @@
    sie gewaehlt waren, zeigen sie weiter als "gelöscht". Gespeichert wird
    automatisch (Text verzoegert, Klicks sofort), unabhaengig vom Editor. */
 
-import { MISSED_REASONS, api, escapeHtml, showAppError } from './core.js';
+import { api, escapeHtml, showAppError } from './core.js';
 import { confirmDelete } from './dialogs.js';
 
 const SAVE_DELAY_MS = 800;
@@ -19,6 +19,15 @@ let active = null;   // das gerade angezeigte Fazit, fuer flushDayReview()
 /* Ausstehende Aenderung sofort schreiben - vor jedem Seitenwechsel. */
 export async function flushDayReview() {
   if (active && active.dirty) await save(active);
+}
+
+/* Chip-Gruppe zu good/bad oder "missed" (Gruende fuer "Setup nicht genommen").
+   Die Gruende liegen in einer eigenen Tabelle, ihre ids ueberschneiden sich
+   also mit denen der Fazit-Chips - deshalb eigene Map und eigene Auswahl. */
+function groupOf(r, polarity) {
+  return polarity === "missed"
+    ? { chips: r.reasonChips, selected: r.reasons, url: "/api/missed-reasons", noun: "Grund" }
+    : { chips: r.chips, selected: r.selected, url: "/api/review-chips", noun: "Chip" };
 }
 
 function isFilled(r) {
@@ -38,7 +47,7 @@ async function save(r) {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         good_text: r.goodText, bad_text: r.badText, chip_ids: [...r.selected],
-        missed_setup: r.missed, missed_reason: r.missed ? r.reason : null,
+        missed_setup: r.missed, missed_reasons: r.missed ? [...r.reasons].map(id => r.reasonChips.get(id).name) : [],
         missed_win: r.missed ? num(r.win) : null, missed_be: r.missed ? num(r.be) : null,
         missed_loss: r.missed ? num(r.loss) : null,
       }),
@@ -88,37 +97,39 @@ function paintBar(r) {
     + chevron;
 }
 
-function chipHtml(c, on) {
+function chipHtml(c, on, polarity, noun) {
   const archived = !!c.archived;
-  return `<span class="review-chip ${c.polarity}${on ? " on" : ""}${archived ? " archived" : ""}" data-id="${c.id}"
-      role="button" tabindex="0" aria-pressed="${on}" title="${archived ? "Gelöschter Chip – nur noch an diesem Tag" : ""}">${escapeHtml(c.name)}${archived
+  return `<span class="review-chip ${polarity}${on ? " on" : ""}${archived ? " archived" : ""}" data-id="${c.id}"
+      role="button" tabindex="0" aria-pressed="${on}" title="${archived ? `Gelöscht (${noun}) – nur noch an diesem Tag` : ""}">${escapeHtml(c.name)}${archived
         ? ""
-        : `<span class="review-chip-del" role="button" tabindex="-1" title="Chip löschen" aria-label="Chip ${escapeHtml(c.name)} löschen">×</span>`}</span>`;
+        : `<span class="review-chip-del" role="button" tabindex="-1" title="${noun} löschen" aria-label="${noun} ${escapeHtml(c.name)} löschen">×</span>`}</span>`;
 }
 
 function paintChips(r, polarity) {
   const wrap = r.host.querySelector(`.review-chips[data-polarity="${polarity}"]`);
   // Aktive Chips plus archivierte, die an diesem Tag gewaehlt sind
-  const list = [...r.chips.values()].filter(c => c.polarity === polarity && (!c.archived || r.selected.has(c.id)));
-  wrap.innerHTML = list.map(c => chipHtml(c, r.selected.has(c.id))).join("")
-    + `<span class="review-chip review-chip-add" role="button" tabindex="0">+ Eigener Chip</span>`;
+  const g = groupOf(r, polarity);
+  const list = [...g.chips.values()].filter(c => (polarity === "missed" || c.polarity === polarity) && (!c.archived || g.selected.has(c.id)));
+  wrap.innerHTML = list.map(c => chipHtml(c, g.selected.has(c.id), polarity, g.noun)).join("")
+    + `<span class="review-chip review-chip-add" role="button" tabindex="0">+ Eigener ${g.noun}</span>`;
 }
 
 function wireChips(r, polarity) {
   const wrap = r.host.querySelector(`.review-chips[data-polarity="${polarity}"]`);
   const addRow = r.host.querySelector(`.review-add[data-polarity="${polarity}"]`);
   const addInput = addRow.querySelector("input");
+  const g = groupOf(r, polarity);
 
   const toggle = (chip) => {
     const id = Number(chip.dataset.id);
-    if (r.selected.has(id)) r.selected.delete(id); else r.selected.add(id);
+    if (g.selected.has(id)) g.selected.delete(id); else g.selected.add(id);
     paintChips(r, polarity);
     markDirty(r, true);
   };
   const remove = async (id) => {
-    const c = r.chips.get(id);
-    if (!await confirmDelete(`Chip „${c.name}“ löschen? Tage, an denen er gewählt ist, behalten ihn im Archiv.`, false)) return;
-    await api(`/api/review-chips/${id}`, { method: "DELETE" });
+    const c = g.chips.get(id);
+    if (!await confirmDelete(`${g.noun} „${c.name}“ löschen? Tage, an denen er gewählt ist, behalten ihn im Archiv.`, false)) return;
+    await api(`${g.url}/${id}`, { method: "DELETE" });
     c.archived = 1;
     paintChips(r, polarity);
   };
@@ -145,12 +156,12 @@ function wireChips(r, polarity) {
   const add = async () => {
     const name = addInput.value.trim();
     if (!name) { addInput.focus(); return; }
-    const res = await api("/api/review-chips", {
+    const res = await api(g.url, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, polarity }),
     });
-    r.chips.set(res.chip.id, res.chip);
-    r.selected.add(res.chip.id);
+    g.chips.set(res.chip.id, res.chip);
+    g.selected.add(res.chip.id);
     addInput.value = "";
     addRow.hidden = true;
     paintChips(r, polarity);
@@ -164,15 +175,19 @@ function wireChips(r, polarity) {
   });
 }
 
+function chipsHtml(polarity, noun) {
+  return `<div class="review-chips" data-polarity="${polarity}"></div>
+      <div class="review-add" data-polarity="${polarity}" hidden>
+        <input type="text" maxlength="60" placeholder="Neuer ${noun}" aria-label="Neuer ${noun}">
+        <button type="button" class="btn btn-primary btn-sm review-add-save">Speichern</button>
+        <button type="button" class="btn btn-secondary btn-sm review-add-cancel">Abbrechen</button>
+      </div>`;
+}
+
 function colHtml(polarity, title, question, placeholder, extra = "") {
   return `<div class="review-col ${polarity}">
       <div class="review-col-title">${title}</div>
-      <div class="review-chips" data-polarity="${polarity}"></div>
-      <div class="review-add" data-polarity="${polarity}" hidden>
-        <input type="text" maxlength="60" placeholder="Name des Chips" aria-label="Name des neuen Chips">
-        <button type="button" class="btn btn-primary btn-sm review-add-save">Speichern</button>
-        <button type="button" class="btn btn-secondary btn-sm review-add-cancel">Abbrechen</button>
-      </div>
+      ${chipsHtml(polarity, "Chip")}
       <label class="review-question">${question}
         <textarea class="review-text" data-polarity="${polarity}" rows="2" placeholder="${placeholder}"></textarea>
       </label>
@@ -186,32 +201,35 @@ export async function mountDayReview(host, day, opts = {}) {
   if (!host) return;
   await flushDayReview();
   host.dataset.reviewDay = day;
-  const [res, chipRes] = await Promise.all([api(`/api/days/${day}/review`), api("/api/review-chips")]);
+  const [res, chipRes, reasonRes] = await Promise.all([
+    api(`/api/days/${day}/review`), api("/api/review-chips"), api("/api/missed-reasons"),
+  ]);
   if (!host.isConnected || host.dataset.reviewDay !== day) return;  // schon weitergeblaettert
   const rv = res.review;
   const chips = new Map(chipRes.chips.map(c => [c.id, c]));
   for (const c of rv.chips) if (!chips.has(c.id)) chips.set(c.id, c);  // archivierte dieses Tages
+  const reasonChips = new Map([...reasonRes.chips, ...rv.missed_reasons].map(c => [c.id, c]));
 
   const r = {
     host, day, chips, required: !!opts.required, onSaved: opts.onSaved,
     goodText: rv.good_text || "", badText: rv.bad_text || "",
     selected: new Set(rv.chips.map(c => c.id)),
-    missed: !!rv.missed_setup, reason: rv.missed_reason || "",
+    missed: !!rv.missed_setup, reasonChips, reasons: new Set(rv.missed_reasons.map(c => c.id)),
     win: rv.missed_win ?? "", be: rv.missed_be ?? "", loss: rv.missed_loss ?? "",
     dirty: false, timer: null, open: false,
   };
   r.open = r.required && !isFilled(r);   // optional + leer: eingeklappt, kein grosser Kasten
   active = r;
 
-  const reasonOpts = Object.entries(MISSED_REASONS).map(([k, label]) => `<option value="${k}">${escapeHtml(label)}</option>`).join("");
   const missedHtml = `<div class="review-missed">
       <button type="button" class="journal-plan-btn review-missed-btn" title="Setup gesehen, aber nicht genommen">Setup nicht genommen</button>
-      <span class="review-missed-detail">
-        <select class="journal-missed-reason review-missed-reason" aria-label="Grund"><option value="">Grund (optional)</option>${reasonOpts}</select>
+      <div class="review-missed-detail">
+        <span>Warum nicht? (optional, mehrere möglich)</span>
+        ${chipsHtml("missed", "Grund")}
         <label>Anzahl Win <input type="number" min="0" step="1" class="review-num" data-k="win"></label>
         <label>BE <input type="number" min="0" step="1" class="review-num" data-k="be"></label>
         <label>Loss <input type="number" min="0" step="1" class="review-num" data-k="loss"></label>
-      </span>
+      </div>
     </div>`;
 
   host.innerHTML = `<div class="day-review">
@@ -239,14 +257,11 @@ export async function mountDayReview(host, day, opts = {}) {
 
   const missedBtn = host.querySelector(".review-missed-btn");
   const detail = host.querySelector(".review-missed-detail");
-  const reasonSel = host.querySelector(".review-missed-reason");
   const paintMissed = () => {
     missedBtn.classList.toggle("active", r.missed);
     detail.hidden = !r.missed;
   };
-  reasonSel.value = r.reason;
   missedBtn.onclick = () => { r.missed = !r.missed; paintMissed(); markDirty(r, true); };
-  reasonSel.onchange = () => { r.reason = reasonSel.value; markDirty(r, true); };
   for (const inp of host.querySelectorAll(".review-num")) {
     inp.value = r[inp.dataset.k];
     inp.addEventListener("input", () => { r[inp.dataset.k] = inp.value; markDirty(r); });
@@ -254,6 +269,6 @@ export async function mountDayReview(host, day, opts = {}) {
   }
   paintMissed();
 
-  for (const p of ["good", "bad"]) { paintChips(r, p); wireChips(r, p); }
+  for (const p of ["good", "bad", "missed"]) { paintChips(r, p); wireChips(r, p); }
   paintBar(r);
 }

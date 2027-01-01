@@ -17,6 +17,15 @@ class RuleStatusTest(unittest.TestCase):
         db.set_trade_rule_status(self.t1, self.rule["id"], True)
         db.set_trade_rule_status(self.t2, self.rule["id"], False)
 
+    def test_regelantworten_pro_karte(self):
+        key = str(self.rule["id"])
+        self.assertEqual(db.trade_rule_statuses([]), {})
+        self.assertEqual(db.trade_rule_statuses([self.t1, self.t2]),
+                         {self.t1: {key: 1}, self.t2: {key: 0}})
+        db.set_trade_rule_status(self.t1, self.rule["id"], None)
+        self.assertEqual(db.trade_rule_statuses([self.t1]), {})
+        self.assertEqual(db.get_trade_rule_status(self.t2), {key: 0})
+
     def test_loeschen_entfernt_bewertungen(self):
         db.delete_trade(self.t2)
         stats = db.strategy_rule_stats(self.strategy["id"])[0]
@@ -36,9 +45,9 @@ class MissedSetupTest(unittest.TestCase):
         temp_db()
 
     def test_nur_markierung_ist_kein_leerer_eintrag(self):
-        entry = db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reason="angst")
+        entry = db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reasons=["Angst"])
         self.assertEqual(entry["missed_setup"], 1)
-        self.assertEqual(entry["missed_reason"], "angst")
+        self.assertEqual(entry["missed_reason"], "Angst")
         # Ohne Angabe bleibt die Markierung (gehoert zum Tagesfazit) ...
         self.assertEqual(db.upsert_journal_entry("day", "2026-09-01")["missed_setup"], 1)
         # ... Markierung weg + sonst leer -> Eintrag verschwindet
@@ -46,29 +55,52 @@ class MissedSetupTest(unittest.TestCase):
         self.assertIsNone(db.get_journal_entry("day", "2026-09-01"))
 
     def test_grund_nur_mit_markierung_und_nur_bekannte(self):
-        entry = db.upsert_journal_entry("day", "2026-09-01", plain_text="x", missed_reason="angst")
+        entry = db.upsert_journal_entry("day", "2026-09-01", plain_text="x", missed_reasons=["Angst"])
         self.assertIsNone(entry["missed_setup"])
         self.assertIsNone(entry["missed_reason"])
-        entry = db.upsert_journal_entry("day", "2026-09-01", plain_text="x", missed_setup=True, missed_reason="gibts-nicht")
+        entry = db.upsert_journal_entry("day", "2026-09-01", plain_text="x", missed_setup=True, missed_reasons=["gibts-nicht"])
         self.assertEqual(entry["missed_setup"], 1)
         self.assertIsNone(entry["missed_reason"])
 
     def test_kalender_und_details_liefern_markierung(self):
-        db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reason="zweifel")
+        db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reasons=["Zweifel am Setup"])
         db.upsert_journal_entry("day", "2026-09-02", plain_text="x")
         jm = db.journal_map("day")
-        self.assertEqual(jm["2026-09-01"]["missed_reason"], "zweifel")
+        self.assertEqual(jm["2026-09-01"]["missed_reason"], "Zweifel am Setup")
         self.assertIsNone(jm["2026-09-02"]["missed_setup"])
         self.assertEqual(db.journal_day_details()["2026-09-01"]["missed_setup"], 1)
 
     def test_auswertung_nach_grund(self):
         from app import analytics
         insert([make_trade(1, day="2026-09-01", net=100), make_trade(2, day="2026-09-02", net=-50)])
-        db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reason="angst")
+        db.upsert_journal_entry("day", "2026-09-01", missed_setup=True, missed_reasons=["Angst"])
         trades = db.get_trades_in_range("2026-09-01", "2026-09-02")
         ctx = analytics.build_context(trades, "missed_setup")
         labels = [r["label"] for r in analytics.breakdown(trades, "missed_setup", ctx)]
         self.assertEqual(labels, ["Nicht markiert", "Verpasst: Angst"])
+
+    def test_mehrere_und_eigene_gruende(self):
+        from app import analytics
+        own = db.add_missed_reason("  Kein \n Alarm ")
+        self.assertEqual(own["name"], "Kein Alarm")
+        insert([make_trade(1, day="2026-09-01", net=100)])
+        db.save_day_review("2026-09-01", missed_setup=True, missed_reasons=["Kein Alarm", "Angst"])
+        db.archive_missed_reason(own["id"])  # geloescht: am Tag bleibt er stehen
+        self.assertNotIn("Kein Alarm", [r["name"] for r in db.list_missed_reasons()])
+        reasons = db.get_day_review("2026-09-01")["missed_reasons"]
+        self.assertEqual([(r["name"], r["archived"]) for r in reasons], [("Angst", 0), ("Kein Alarm", 1)])
+        trades = db.get_trades_in_range("2026-09-01", "2026-09-01")
+        ctx = analytics.build_context(trades, "missed_setup")
+        labels = [r["label"] for r in analytics.breakdown(trades, "missed_setup", ctx)]
+        self.assertEqual(labels, ["Verpasst: Angst", "Verpasst: Kein Alarm"])
+        self.assertEqual(db.add_missed_reason("kein alarm")["id"], own["id"])  # zurueckgeholt
+
+    def test_migration_alte_schluessel(self):
+        db.upsert_journal_entry("day", "2026-09-01", missed_setup=True)
+        with db.get_conn() as conn:
+            conn.execute("UPDATE journal_entries SET missed_reason = 'abgelenkt'")
+            conn.execute(db.MIGRATIONS[64])
+        self.assertEqual(db.get_day_review("2026-09-01")["missed_reasons"][0]["name"], "Abgelenkt / zu spät")
 
 
 class Mt5KeyTest(unittest.TestCase):
@@ -194,10 +226,10 @@ class DayReviewTest(unittest.TestCase):
         self.assertTrue(db.save_day_review("2026-09-01", chip_ids=[self.good["id"]])["exists"])
 
     def test_nicht_genommen_landet_im_journal_und_bleibt_beim_editor_speichern(self):
-        db.save_day_review("2026-09-01", missed_setup=True, missed_reason="angst",
+        db.save_day_review("2026-09-01", missed_setup=True, missed_reasons=["Angst"],
                            missed_win=2, missed_be=1, missed_loss=None)
         entry = db.get_journal_entry("day", "2026-09-01")
-        self.assertEqual((entry["missed_setup"], entry["missed_reason"]), (1, "angst"))
+        self.assertEqual((entry["missed_setup"], entry["missed_reason"]), (1, "Angst"))
         # Editor speichert Text ohne Markierung -> Markierung bleibt
         db.upsert_journal_entry("day", "2026-09-01", plain_text="x", content_html="<p>x</p>")
         r = db.get_day_review("2026-09-01")

@@ -76,6 +76,7 @@ export async function populateTrade(container, tradeId) {
     + tile("Exit-Zeit", fmtTime(trade.exit_time))
     + tile("Exit-Typ", trade.exit_type || "–");
 
+  renderFollowup(container.querySelector(".trade-followup-card"), trade);
   renderTradeTagCell(container.querySelector(".trade-tag-cell"), trade);
   await renderTradeStrategyPanel(container.querySelector(".trade-strategy-host"), trade);
 
@@ -144,6 +145,51 @@ document.addEventListener("keydown", (e) => {
   const btn = document.querySelector(e.key === "ArrowLeft" ? ".trade-prev" : ".trade-next");
   if (btn && !btn.disabled) btn.click();
 });
+
+/* Schlusskurs und hypothetisches Ergebnis ohne erneute Orderausfuehrung. */
+export function renderFollowup(card, trade, compact = false) {
+  card.hidden = !trade.followup_possible;
+  if (card.hidden) return;
+  const host = card.querySelector(".trade-followup");
+  const f = trade.followup;
+  if (!f) {
+    host.innerHTML = `<div class="followup-note">Für die Zeit nach diesem Exit liegen noch keine lückenlosen Kursdaten vor. Sie werden mit dem NinjaTrader-AddOn „TradeJournalNachlauf“ beim nächsten Sync nachgetragen.</div>`;
+    return;
+  }
+  const c = f.candle_seconds;
+  const steps = f.steps;
+  const interval = c >= 60 ? (c / 60) + " min" : c + " s";
+  const price = s => trade.exit_price + (trade.direction === "Long" ? s.close : -s.close);
+  const points = s => (price(s) - trade.entry_price) * (trade.direction === "Long" ? 1 : -1);
+  const signed = n => `<span class="${cls(n)}">${n > 0 ? "+" : ""}${fmtSigned(n, 2)}</span>`;
+  if (compact) {
+    host.innerHTML = `<div class="followup-note">Nach dem Exit · ${interval} · Punkte ohne SL</div>
+      <table class="day-followup">
+        <thead><tr><th>Kerze</th><th>Schlusskurs</th><th>Δ Exit</th><th>Ab Entry</th></tr></thead>
+        <tbody>${steps.map(s => `<tr><th scope="row">${s.n}</th><td>${fmtNum(price(s), 2)}</td>
+          <td>${signed(s.close)}</td><td>${signed(points(s))}</td></tr>`).join("")}</tbody>
+      </table>`;
+    return;
+  }
+  const extra = (usd, r) => {
+    const parts = [];
+    if (usd !== null) parts.push(`${fmtSigned(usd)} $`);
+    if (r !== null) parts.push(`${fmtSigned(r)} R`);
+    return parts.length ? `<small class="followup-sub">${parts.join(" · ")}</small>` : "";
+  };
+  const row = (label, cell) => `<tr><th scope="row">${label}</th>${steps.map(s => `<td>${cell(s)}</td>`).join("")}</tr>`;
+  host.innerHTML = `<div class="followup-note">${interval} · Punkte ohne SL · Differenz zum Exit, sofern nicht anders angegeben</div>
+    <div class="table-scroll"><table class="table followup-table">
+      <thead><tr><th></th>${steps.map(s => `<th>${s.n} ${s.n === 1 ? "Kerze" : "Kerzen"}</th>`).join("")}</tr></thead>
+      <tbody>
+        ${row("Schlusskurs", s => fmtNum(price(s), 2))}
+        ${row("Punkte ab Entry", s => signed(points(s)))}
+        ${row("Weiter gelaufen", s => fmtNum(s.fav) + extra(s.fav_usd, s.fav_r))}
+        ${row("Vorher Gegenlauf", s => fmtNum(s.heat))}
+        ${row("Differenz zum Exit bei Kerzenschluss", s => `<span class="${cls(s.close)}">${fmtSigned(s.close)}</span>` + extra(s.close_usd, s.close_r))}
+      </tbody>
+    </table></div>`;
+}
 
 /* Risiko-Eingabe (Basis der R-Multiple) auf der Trade-Detailseite - bei
    MT5-Sync automatisch aus dem Stop-Loss des Eroeffnungs-Orders befuellt

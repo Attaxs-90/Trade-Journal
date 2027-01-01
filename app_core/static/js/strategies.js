@@ -400,11 +400,11 @@ async function deleteRule(rule) {
    = Bewertung zuruecknehmen. Zurueckgenommen zaehlt die Regel in keine Quote -
    das ist zugleich der Weg fuer "Regel hier nicht anwendbar". */
 
-export async function renderTradeStrategyPanel(host, trade, { compact = false } = {}) {
+export async function renderTradeStrategyPanel(host, trade, { compact = false, initial, onChange } = {}) {
   if (!host) return;
   const [strategies, data] = await Promise.all([
     getStrategies(),
-    api(`/api/trades/${trade.id}/rule-status`),
+    initial || api(`/api/trades/${trade.id}/rule-status`),
   ]);
   // Archivierte Strategien tauchen in der Auswahl nur auf, wenn der Trade
   // bereits daran haengt - sonst waeren sie neu nicht mehr waehlbar, ein
@@ -434,7 +434,8 @@ export async function renderTradeStrategyPanel(host, trade, { compact = false } 
       body: JSON.stringify({ strategy_id: value }),
     });
     trade.strategy_id = value;
-    await renderTradeStrategyPanel(host, trade, { compact });
+    onChange?.();
+    await renderTradeStrategyPanel(host, trade, { compact, onChange });
   });
 
   renderChecklist(host, trade, data, compact);

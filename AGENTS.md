@@ -45,6 +45,7 @@ Nur was sich nicht aus Code, Kommentaren oder README ableiten laesst: dateiueber
 - Alle Syncs laufen durch `_SYNC_LOCK` (Start-Sync im Hintergrund und Knopf koennen gleichzeitig kommen; MetaTrader5 ist nicht threadsicher).
 - MT5: ein laufendes Terminal wird nie umgeschaltet oder per `/IM` beendet — nur selbst gestartete (PID-Vergleich). Trade-Schluessel enthalten den Login.
 - NinjaTrader synct nur mit `sync_path` (AddOn `ninjascript/TradeJournalSync.cs` schreibt die Datei); `MANUAL_PLATFORMS` steuert nur Formularfelder.
+- Nachlauf (`app/followup.py`): lieber kein Wert als ein falscher. In `ninjascript/TradeJournalNachlauf.cs`-Dateien ist der Zeitstempel das **Ende** der Sekunde, bei `db/tick/*.ncd` der Dateiname das Ende der Stunde; live mitlaufende Ticks stehen nicht in `db/tick` (Dateien enden mitten in der Stunde).
 
 ## Tagebuch (OneNote-Aufbau)
 

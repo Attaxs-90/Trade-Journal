@@ -75,7 +75,7 @@ const HELP_CONTENT = {
       <p>Kalenderansicht eines Monats: grüne/rote Kacheln zeigen Handelstage mit Netto-Ergebnis
       und Trade-Anzahl, das Journal-Symbol oben rechts in einer Kachel öffnet direkt den
       Journal-Eintrag des Tages. Ein Klick auf einen Tag im Kalender öffnet dessen volles
-      Tagesdetail (alle Trades, Beobachtungen, Bilder, Journal).</p>
+      Tagesdetail (Trade-Karten, Bilder, Journal).</p>
       <p>In der Liste <b>"Alle Tage des Monats"</b> darunter klappt ein Klick auf einen
       Handelstag stattdessen direkt seine einzelnen Trades mit Konto, Zeiten, Ein-/Ausstieg
       und kumuliertem Ergebnis in dieser Liste auf - erneuter Klick klappt wieder zu.</p>

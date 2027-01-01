@@ -643,7 +643,7 @@ html[data-sidebar="collapsed"] .app .sidebar-account-status { display: none; }
 
 .view { display: flex; flex-direction: column; gap: 20px; max-width: 1100px; }
 /* Tagesansicht braucht mehr Breite fuer die zweispaltige Trade-Karte +
-   Beobachtungen/Bilder/Journal nebeneinander. Fester Wert (kein Ziehgriff
+   Trade-Karten nebeneinander. Fester Wert (kein Ziehgriff
    mehr) - so knapp bemessen, dass die Journal-Werkzeugleiste (Quill-Toolbar
    im Journal-Editor rechts) gerade noch in einer Zeile passt, nicht umbricht. */
 .view.view-day { max-width: 1320px; }
@@ -869,21 +869,6 @@ html[data-sidebar="collapsed"] .app .sidebar-account-status { display: none; }
   border-bottom: 1px solid transparent;
 }
 .table input.row-note:focus { border-bottom: 1px solid var(--accent); color: var(--text); }
-
-/* Observations */
-.obs-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-}
-.obs-tile {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
-}
-.obs-tile .label { font-size: 11px; color: var(--text-faint); margin-bottom: 4px; }
-.obs-tile .value { font-family: var(--font-mono); font-size: 14px; }
 
 /* Chart */
 .chart-wrap { width: 100%; height: 260px; position: relative; }
@@ -2084,10 +2069,6 @@ html[data-newsbar="collapsed"] .app .newsbar-body { display: none; }
   background: var(--accent-fill); border-color: var(--accent); color: var(--accent); font-weight: 600;
 }
 .journal-score-clear { color: var(--text-faint); padding: 4px 7px; }
-.journal-missed-reason {
-  background: var(--bg); border: 1px solid var(--border); color: var(--text-dim);
-  border-radius: 6px; padding: 4px 6px; font-size: 12px; font-family: var(--font-sans);
-}
 /* Markierung "Setup gesehen, nicht genommen" in Kalender, Monatsliste und Journal-Liste. */
 .missed-badge {
   display: inline-block; white-space: nowrap; font-size: 10.5px; line-height: 1.3; padding: 1px 6px;
@@ -2503,20 +2484,23 @@ html[data-newsbar="collapsed"] .app .newsbar-body { display: none; }
 }
 
 /* ---------- Tagesansicht: Trade-Karte (linke Spalte) ---------- */
-.day-layout { display: flex; gap: 16px; align-items: flex-start; }
-.day-trade-col { width: 300px; flex-shrink: 0; }
-.day-main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
-
+.day-layout, .day-main-col { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
 .day-trade-field-order-panel { width: 220px; }
-
-.day-trade-nav {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.day-trade-body:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
   gap: 12px;
-  margin-bottom: 12px;
+  align-items: start;
 }
-.day-trade-index { font-size: 12.5px; color: var(--text-dim); min-width: 92px; text-align: center; }
+.day-trade-card { min-width: 0; padding: 14px; scroll-margin-top: 16px; }
+.day-trade-card:focus, .day-trade-card:focus-within { outline: 2px solid var(--accent); }
+.day-trade-card h3 { margin: 0 0 8px; font-size: 14px; }
+.day-trade-card .trade-followup-card { margin-bottom: 14px; }
+.day-followup { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.day-followup th, .day-followup td { text-align: right; padding: 4px 2px; border-bottom: 1px solid var(--border); }
+.day-followup th { color: var(--text-dim); font-weight: 500; }
+.day-followup th:first-child { text-align: left; }
+.day-followup td:last-child { font-weight: 600; }
 
 .day-trade-fields { display: flex; flex-direction: column; margin-bottom: 12px; }
 .day-trade-field-row {
@@ -2783,6 +2767,23 @@ html[data-newsbar="collapsed"] .app .newsbar-body { display: none; }
 }
 .account-limits-form .btn { padding: 4px 8px; font-size: 11px; }
 
+/* Nachlauf nach dem Exit (Trade-Seite, Auswertungen) und Kerzengroesse je Konto */
+.followup-note { font-size: 12px; color: var(--text-faint); margin-bottom: 8px; }
+.followup-table tbody th { font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text-dim); }
+.followup-table .followup-group th { padding-top: 14px; text-transform: uppercase; color: var(--text); }
+.followup-table tbody tr:last-child th { border-bottom: none; }
+.followup-sub { display: block; font-size: 11px; color: var(--text-faint); }
+.account-candle-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.account-candle-row select {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-family: var(--font-sans);
+}
+
 /* Hinweis in der Sidebar, solange der Start-Sync im Hintergrund laeuft */
 .sidebar-sync-indicator {
   display: flex;
@@ -2912,10 +2913,9 @@ html[data-sidebar="collapsed"] .app .sections-head { display: none; }
 .page-trades .day-stats { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
 .page-trades .day-stats .stat-tile { padding: 10px 12px; }
 .page-trades .day-stats .stat-tile .value { font-size: 16px; }
-.page-trade-details > summary, .page-obs > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-dim); padding: 4px 0; }
+.page-trade-details > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-dim); padding: 4px 0; }
 .page-trade-details[open] > summary { margin-bottom: 8px; }
-.page-obs { padding: 12px 16px; }
-.page-obs[open] > summary { margin-bottom: 10px; }
+
 
 .page-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
 .page-tile { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
@@ -3075,6 +3075,7 @@ html[data-sidebar="collapsed"] .app .sections-head { display: none; }
 .review-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .review-chip.good.on { background: var(--green-fill); border-color: var(--green); color: var(--green); }
 .review-chip.bad.on { background: var(--red-fill); border-color: var(--red); color: var(--red); }
+.review-chip.missed.on { background: var(--accent-fill); border-color: var(--accent); color: var(--accent); }
 .review-chip.archived { border-style: dashed; }
 .review-chip.archived::after { content: " (gelöscht)"; font-size: 10.5px; opacity: 0.8; }
 .review-chip-add { border-style: dashed; color: var(--text-faint); }
@@ -3088,8 +3089,9 @@ html[data-sidebar="collapsed"] .app .sections-head { display: none; }
 .review-text { resize: vertical; min-height: 38px; font-family: var(--font-sans); font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
 .review-text:focus { outline: none; border-color: var(--accent); }
 .review-missed { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 8px; border-top: 1px solid var(--border); }
-.review-missed-detail { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 11.5px; color: var(--text-faint); }
+.review-missed-detail { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 11.5px; color: var(--text-faint); }
 .review-missed-detail[hidden] { display: none; }
+.review-missed-detail > span, .review-missed-detail > .review-chips, .review-missed-detail > .review-add { flex-basis: 100%; }
 .review-missed-detail label { display: inline-flex; align-items: center; gap: 4px; }
 .review-num { width: 52px; padding: 3px 6px; font-size: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
 .review-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 11px; color: var(--text-faint); }
@@ -3131,3 +3133,6 @@ html[data-sidebar="collapsed"] .app .sections-head { display: none; }
 .page-item.wk-pos:not(.active) { border-left-color: var(--green); background: linear-gradient(90deg, color-mix(in srgb, var(--green) var(--wk-tint, 12%), transparent), transparent 85%); }
 .page-item.wk-neg:not(.active) { border-left-color: var(--red); background: linear-gradient(90deg, color-mix(in srgb, var(--red) var(--wk-tint, 12%), transparent), transparent 85%); }
 .page-item.wk-pos:not(.active):hover, .page-item.wk-neg:not(.active):hover { background-color: var(--bg-hover); }
+/* Einheiten-Umschalter im Kopf der Monatsuebersicht - Hoehe passend zu den Knoepfen daneben */
+.month-unit-toggle { align-self: stretch; }
+.month-unit-toggle button { display: inline-flex; align-items: center; padding: 0 12px; font-size: 13px; }

@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import backup, db, diary, earnings, media, news, onenote_import, weights
+from . import backup, db, diary, earnings, followup, media, news, onenote_import, weights
 from .brokers import sync_account, ERRORS as BROKER_ERRORS, ALL_PLATFORMS, MANUAL_PLATFORMS
 from .config import IMAGES_DIR
 from .images import save_image, delete_image_files, thumb_name_for
@@ -273,6 +273,15 @@ class AccountLimitsUpdate(BaseModel):
     default_sl_points: float | None = Field(default=None, gt=0)
 
 
+# Kerzenlaengen fuer den Nachlauf. Obergrenze 300 s: die Dateien des AddOns
+# reichen nur 31 Minuten, mehr als 6 Kerzen passen darueber nicht hinein.
+CANDLE_SECONDS = (10, 15, 20, 30, 60, 120, 180, 300)
+
+
+class CandleSecondsUpdate(BaseModel):
+    candle_seconds: int
+
+
 class DaySlUpdate(BaseModel):
     sl_points: float | None = Field(default=None, gt=0)
 
@@ -324,7 +333,7 @@ class JournalEntryUpdate(BaseModel):
     # Setup gesehen, aber nicht genommen - None = unveraendert lassen (der
     # Editor schickt es nicht mehr, es gehoert zum Tagesfazit)
     missed_setup: bool | None = None
-    missed_reason: str | None = None   # optional, Schluessel aus db.MISSED_REASONS
+    missed_reasons: list[str] = []   # optional, Namen aus db.list_missed_reasons()
     tag_ids: list[int] = []
 
 
@@ -333,7 +342,7 @@ class DayReviewUpdate(BaseModel):
     bad_text: str = ""
     chip_ids: list[int] = []
     missed_setup: bool = False
-    missed_reason: str | None = None
+    missed_reasons: list[str] = []
     missed_win: int | None = Field(default=None, ge=0)
     missed_be: int | None = Field(default=None, ge=0)
     missed_loss: int | None = Field(default=None, ge=0)
@@ -342,6 +351,10 @@ class DayReviewUpdate(BaseModel):
 class ReviewChipCreate(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     polarity: str = Field(pattern=r"^(good|bad)$")
+
+
+class MissedReasonCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60, pattern=r"\S")
 
 
 class JournalBulkDelete(BaseModel):
@@ -546,7 +559,15 @@ def api_day_detail(day: str, accounts: str | None = None, tags: str | None = Non
     # Eintrag anzulegen - mit demselben Tagesdetail-Template wie ueberall sonst.
     stats = day_stats(trades)
     sl = db.day_sl_settings(day, {t["account_id"] for t in trades if t["account_id"] is not None})
-    return {"trades": trades, "stats": stats, "images": images, "sl_settings": sl}
+    trees = {}
+    answers = db.trade_rule_statuses([t["id"] for t in trades if t["strategy_id"]])
+    for trade in trades:
+        sid = trade["strategy_id"]
+        if sid and sid not in trees:
+            trees[sid] = db.get_strategy_tree(sid)
+        trade["rule_status"] = answers.get(trade["id"], {})
+        trade["followed_plan"] = _derive_followed_plan(trees.get(sid), trade["rule_status"])
+    return {"trades": trades, "stats": stats, "images": images, "sl_settings": sl, "rule_trees": trees}
 
 
 @app.put("/api/trades/{trade_id}/notes")
@@ -676,6 +697,15 @@ def api_analytics_summary(accounts: str | None = None, tags: str | None = None, 
     return an.trade_summary(trades)
 
 
+@app.get("/api/analytics/followup")
+def api_analytics_followup(accounts: str | None = None, tags: str | None = None, tag_logic: str = "or",
+                            start: str | None = None, end: str | None = None,
+                            strategies: str | None = None):
+    trades = db.list_trades_for_analytics(_parse_keys(accounts), _parse_keys(tags), tag_logic, start, end,
+                                          _parse_keys(strategies), with_followup=True)
+    return an.followup_summary(trades)
+
+
 @app.get("/api/analytics/equity")
 def api_analytics_equity(accounts: str | None = None, tags: str | None = None, tag_logic: str = "or",
                           start: str | None = None, end: str | None = None,
@@ -800,6 +830,21 @@ def api_update_account_limits(account_id: int, payload: AccountLimitsUpdate):
     return {"risk_changed": changed}
 
 
+@app.put("/api/accounts/{account_id}/candle-seconds")
+def api_set_candle_seconds(account_id: int, payload: CandleSecondsUpdate):
+    if payload.candle_seconds not in CANDLE_SECONDS:
+        raise HTTPException(400, "Unzulässige Kerzengröße.")
+    if not db.get_account(account_id):
+        raise HTTPException(404, "Konto nicht gefunden.")
+    if not _SYNC_LOCK.acquire(timeout=_SYNC_LOCK_WAIT):
+        raise HTTPException(409, "Es läuft bereits ein Sync – bitte kurz warten und erneut versuchen.")
+    try:
+        db.set_candle_seconds(account_id, payload.candle_seconds)
+        return {"followups": _update_followups(db.get_account(account_id))}
+    finally:
+        _SYNC_LOCK.release()
+
+
 @app.put("/api/accounts/{account_id}/day-sl/{day}")
 def api_set_day_sl(account_id: int, day: str, payload: DaySlUpdate):
     _check_day(day)
@@ -843,6 +888,15 @@ def _run_account_sync(account: dict, full: bool = False) -> dict:
         _SYNC_LOCK.release()
 
 
+def _update_followups(account: dict) -> int:
+    """Nachlauf ist Beiwerk: ein Fehler darin darf den Sync nie scheitern lassen."""
+    try:
+        return followup.update_account(account)
+    except Exception:
+        logger.warning("Nachlauf für '%s' fehlgeschlagen", account["name"], exc_info=True)
+        return 0
+
+
 def _run_account_sync_locked(account: dict, full: bool = False) -> dict:
     """Fuehrt den Sync fuer ein einzelnes Konto aus und schreibt Trades, last_sync und
     Kontostand in die DB. Gemeinsam genutzt vom manuellen Sync-Button (api_sync_account)
@@ -874,9 +928,10 @@ def _run_account_sync_locked(account: dict, full: bool = False) -> dict:
     db.set_last_sync(account["id"], to_date.isoformat())
     if result.get("balance") is not None:
         db.set_synced_balance(account["id"], result["balance"])
+    followups = _update_followups(account)
     days_touched = sorted(set(t["day"] for t in trades))
     return {"parsed": len(trades), "inserted": inserted, "skipped": len(trades) - inserted, "days": days_touched,
-            "risk_filled": risk_filled}
+            "risk_filled": risk_filled, "followups": followups}
 
 
 def _startup_sync_accounts():
@@ -1102,7 +1157,7 @@ def api_save_journal(entry_type: str, ref_key: str, payload: JournalEntryUpdate)
     entry = db.upsert_journal_entry(
         entry_type, ref_key, payload.title, payload.content_html, payload.plain_text,
         _clamp_score(payload.rating), _clamp_score(payload.mood),
-        payload.followed_plan, payload.tag_ids, payload.missed_setup, payload.missed_reason,
+        payload.followed_plan, payload.tag_ids, payload.missed_setup, payload.missed_reasons,
     )
     return {"entry": entry}
 
@@ -1139,6 +1194,22 @@ def api_archive_review_chip(chip_id: int):
     return {"ok": True}
 
 
+@app.get("/api/missed-reasons")
+def api_missed_reasons():
+    return {"chips": db.list_missed_reasons()}
+
+
+@app.post("/api/missed-reasons")
+def api_add_missed_reason(payload: MissedReasonCreate):
+    return {"chip": db.add_missed_reason(payload.name)}
+
+
+@app.delete("/api/missed-reasons/{reason_id}")
+def api_archive_missed_reason(reason_id: int):
+    db.archive_missed_reason(reason_id)
+    return {"ok": True}
+
+
 @app.get("/api/days/{day}/review")
 def api_get_day_review(day: str):
     _, day = _check_journal_ref("day", day)
@@ -1150,7 +1221,7 @@ def api_save_day_review(day: str, payload: DayReviewUpdate):
     _, day = _check_journal_ref("day", day)
     return {"review": db.save_day_review(
         day, payload.good_text, payload.bad_text, payload.chip_ids, payload.missed_setup,
-        payload.missed_reason, payload.missed_win, payload.missed_be, payload.missed_loss,
+        payload.missed_reasons, payload.missed_win, payload.missed_be, payload.missed_loss,
     )}
 
 

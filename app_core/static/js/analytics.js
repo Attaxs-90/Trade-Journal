@@ -48,6 +48,7 @@ const ANALYTICS_DEFAULT_WIDGETS = [
   { id: "bd-rules", type: "breakdown", title: "Was kosten Regelbrüche?", dimension: "rules", metric: "net" },
   { id: "dist-r", type: "r_distribution", title: "R-Multiple-Verteilung" },
   { id: "bd-review", type: "breakdown", title: "Tagesfazit: was kosten meine Fehler?", dimension: "review_chip", metric: "net" },
+  { id: "followup-1", type: "followup", title: "Nachlauf nach dem Exit" },
 ];
 
 /* Standard-Widgets, die erst nach der ersten Version dazukamen. Wer schon eine
@@ -55,7 +56,7 @@ const ANALYTICS_DEFAULT_WIDGETS = [
    Problem wie bei overviewHiddenColumns, siehe CLAUDE.md) - sie werden deshalb
    einmalig angehaengt und in analyticsWidgetsAdded vermerkt, damit ein
    bewusst entferntes Widget nicht wiederkommt. */
-const ANALYTICS_ADDED_WIDGET_IDS = ["bd-rules", "dist-r", "bd-review"];
+const ANALYTICS_ADDED_WIDGET_IDS = ["bd-rules", "dist-r", "bd-review", "followup-1"];
 
 let analyticsWidgets = [];
 
@@ -335,6 +336,34 @@ async function renderRDistributionWidget(body) {
     `<div class="chart-tooltip-date">${escapeHtml(hit.dataset.day)} R</div><div class="chart-tooltip-value">${hit.dataset.count} Trades</div>`);
 }
 
+/* Wie weit liefen Gewinner und Verlierer nach dem Exit noch (siehe
+   app/followup.py)? Nur NinjaTrader-Trades mit Kursdaten. */
+async function renderFollowupWidget(body) {
+  const data = await api(withAnalyticsFilter("/api/analytics/followup"));
+  if (!data.covered) {
+    body.innerHTML = `<div class="empty-state">${data.total
+      ? `0 von ${data.total} Trades mit Kursdaten. Sie werden mit dem NinjaTrader-AddOn „TradeJournalNachlauf“ beim nächsten Sync nachgetragen.`
+      : "Keine NinjaTrader-Trades im gewählten Zeitraum/Filter."}</div>`;
+    return;
+  }
+  const signed = (v, unit) => `<span class="${cls(v)}">${fmtSigned(v)}${unit}</span>`;
+  const group = (label, g) => {
+    if (!g.count) return "";
+    const row = (name, cell) => `<tr><th scope="row">${name}</th>${g.steps.map(s => `<td>${cell(s)}</td>`).join("")}</tr>`;
+    return `<tr class="followup-group"><th colspan="${g.steps.length + 1}">${label} (${g.count})</th></tr>`
+      + row("Ø weiter gelaufen", s => fmtNum(s.avg_fav))
+      + row("Median weiter gelaufen", s => fmtNum(s.median_fav))
+      + row("Ø Stand am Kerzenende", s => signed(s.avg_close, ""))
+      + row("Anteil im Plus", s => `${fmtNum(s.pct_close_pos, 1)} %`)
+      + row("Summe bei längerem Halten", s => signed(s.sum_close_usd, " $"));
+  };
+  body.innerHTML = `<div class="followup-note">„Weiter gelaufen“ ist der im Nachhinein beste Punkt, realistisch ist der Stand am Kerzenende (Punkte ab Exit-Preis). ${data.covered} von ${data.total} Trades mit Kursdaten.</div>
+    <div class="table-scroll"><table class="table followup-table">
+      <thead><tr><th></th>${[2, 3, 4, 5].map(n => `<th>${n} Kerzen</th>`).join("")}</tr></thead>
+      <tbody>${group("Gewinner", data.groups.wins)}${group("Verlierer", data.groups.losses)}</tbody>
+    </table></div>`;
+}
+
 async function renderBreakdownWidget(body, widget) {
   const metric = ANALYTICS_METRICS.find(m => m.key === widget.metric) || ANALYTICS_METRICS[0];
   const data = await api(withAnalyticsFilter(`/api/analytics/breakdown?dimension=${encodeURIComponent(widget.dimension)}`));
@@ -353,11 +382,12 @@ function analyticsWidgetRenderer(widget) {
   if (widget.type === "streaks") return renderStreaksWidget;
   if (widget.type === "distribution") return renderDistributionWidget;
   if (widget.type === "r_distribution") return renderRDistributionWidget;
+  if (widget.type === "followup") return renderFollowupWidget;
   if (widget.type === "breakdown") return (body) => renderBreakdownWidget(body, widget);
   return async (body) => { body.innerHTML = `<div class="empty-state">Unbekannter Auswertungstyp.</div>`; };
 }
 
-const ANALYTICS_WIDE_TYPES = new Set(["equity", "distribution", "r_distribution"]);
+const ANALYTICS_WIDE_TYPES = new Set(["equity", "distribution", "r_distribution", "followup"]);
 
 function analyticsWidgetCardHtml(widget) {
   const wideClass = ANALYTICS_WIDE_TYPES.has(widget.type) ? " analytics-widget-wide" : "";
@@ -452,6 +482,7 @@ async function openAnalyticsWidgetEditor(existingWidget) {
             <option value="breakdown">Balkendiagramm nach Kategorie</option>
             <option value="distribution">P&amp;L-Verteilung</option>
             <option value="r_distribution">R-Multiple-Verteilung</option>
+            <option value="followup">Nachlauf nach dem Exit</option>
           </select>
         </label>
         <label class="widget-form-label" id="widget-dim-row">Gruppieren nach
@@ -746,6 +777,12 @@ function buildAccountRow(acc, platforms, isFavorite, isCollapsed) {
           <span title="Trades ohne Risiko bekommen automatisch: SL-Punkte × $/Punkt × Kontrakte. Abweichende Tage in der Tagesansicht einstellen.">Standard-SL (Pkt) <input type="number" step="0.25" min="0" class="acc-default-sl" placeholder="–" value="${acc.default_sl_points ?? ""}"></span>
           <button type="submit" class="btn btn-secondary">Speichern</button>
         </form>
+        ${acc.platform === "ninjatrader" ? `
+        <label class="account-meta account-candle-row" title="Kerzengröße deines Charts - Grundlage für „Nach dem Exit“.">Kerzengröße
+          <select class="acc-candle-seconds">
+            ${[10, 15, 20, 30, 60, 120, 180, 300].map(s => `<option value="${s}"${s === (acc.candle_seconds || 60) ? " selected" : ""}>${s > 60 ? `${s / 60} min` : `${s} s`}</option>`).join("")}
+          </select>
+        </label>` : ""}
       </div>
       <div class="account-actions">
         ${isManual ? `<button class="btn btn-secondary acc-reassign">Bisherige nicht zugeordnete Trades zuweisen</button>` : ""}
@@ -889,6 +926,25 @@ function buildAccountRow(acc, platforms, isFavorite, isCollapsed) {
         statusEl.textContent = "Gespeichert." + riskFilledNote(res.risk_changed, "aktualisiert");
         if (state.view === "overview") refreshCurrentView();
       } catch (err) {
+        statusEl.className = "account-status err";
+        statusEl.textContent = err.message;
+      }
+    });
+
+    row.querySelector(".acc-candle-seconds")?.addEventListener("change", async (e) => {
+      const value = Number(e.target.value);
+      statusEl.className = "account-status";
+      statusEl.textContent = "Berechne Nachlauf…";
+      try {
+        const res = await api(`/api/accounts/${acc.id}/candle-seconds`, {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ candle_seconds: value }),
+        });
+        acc.candle_seconds = value;
+        statusEl.className = "account-status ok";
+        statusEl.textContent = `Gespeichert. Nachlauf für ${res.followups} Trade${res.followups === 1 ? "" : "s"} berechnet.`;
+      } catch (err) {
+        e.target.value = String(acc.candle_seconds || 60);
         statusEl.className = "account-status err";
         statusEl.textContent = err.message;
       }

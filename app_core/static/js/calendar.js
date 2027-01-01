@@ -1,6 +1,6 @@
 /* Monatsuebersicht, Tages-Modal und der gemeinsame Modal-Rahmen. */
 
-import { api, attachOutsideClose, cls, escapeHtml, fmtDate, fmtNum, fmtSigned, fmtTime, fmtVolume, ICON_IMAGE, ICON_JOURNAL, ICON_MISSED, missedTitle, state, tile, withFilter } from './core.js';
+import { api, attachOutsideClose, bindUnitToggle, cls, resultUnit, escapeHtml, fmtDate, fmtNum, fmtSigned, fmtTime, fmtVolume, ICON_IMAGE, ICON_JOURNAL, ICON_MISSED, missedTitle, state, tile, withFilter } from './core.js';
 import { getAccountOptions } from './filters.js';
 import { closeLightbox } from './images.js';
 import { clearActiveJournal, flushJournal, mountJournalEditor, renderJournalList } from './journal.js';
@@ -104,6 +104,7 @@ export async function openMonth() {
   content.querySelector(".month-prev").addEventListener("click", () => shiftMonth(-1));
   content.querySelector(".month-next").addEventListener("click", () => shiftMonth(1));
   content.querySelector(".month-today").addEventListener("click", () => goToCurrentMonth());
+  bindUnitToggle(content.querySelector(".month-unit-toggle"), () => renderMonth());
 
   loadMonthNewsFilterState();
   const settingsToggle = content.querySelector("#month-settings-toggle");
@@ -196,9 +197,24 @@ export async function renderMonth() {
   const content = document.getElementById("content");
   content.querySelector(".month-label").textContent = monthLabel(state.monthYear, state.monthNum);
 
+  // Ergebnis in der gewaehlten Einheit (Umschalter im Kopf, geteilt mit dem
+  // Tagebuch). R zaehlt nur Trades mit Risiko - Sternchen, wenn nicht alle.
+  const unit = resultUnit();
+  const unitResult = (net, points, r, rComplete) => {
+    if (unit === "r") {
+      return r === null || r === undefined
+        ? { text: "–", value: 0, title: "Kein Risiko hinterlegt" }
+        : { text: fmtSigned(r, 2) + " R" + (rComplete ? "" : "*"), value: r, title: rComplete ? "" : "Nur Trades mit hinterlegtem Risiko gezählt" };
+    }
+    if (unit === "pts") return { text: fmtSigned(points, 2) + " Pkt", value: points, title: "" };
+    return { text: fmtSigned(net) + " $", value: net, title: "" };
+  };
+  const totalRes = unitResult(data.total_net, data.total_points, data.total_r, data.total_r_complete);
+  const totalLabel = { usd: "Netto gesamt", r: "R gesamt", pts: "Punkte gesamt" }[unit] || "Netto gesamt";
+
   // Jede Kennzahl ist ein eigener Raster-Block (siehe board.js)
   const monthTiles = {
-    "m-net": tile("Netto gesamt", fmtSigned(data.total_net) + " $", cls(data.total_net)),
+    "m-net": tile(totalLabel, totalRes.text, cls(totalRes.value)),
     "m-points": tile("Punkte gesamt", fmtSigned(data.total_points)),
     "m-trades": tile("Trades gesamt", data.total_trades),
     "m-days": tile("Handelstage", data.trading_days),
@@ -231,8 +247,11 @@ export async function renderMonth() {
     const openable = hasTrades || d.has_image || d.has_journal;
     const isWeekend = [0, 6].includes(new Date(d.date + "T00:00:00").getDay());
     const newsEntry = newsByDay.get(d.date);
+    const res = unitResult(d.net, d.points, d.r, d.r_complete);
+    // Ohne R-Wert (kein Risiko hinterlegt) bleibt die Farbe am Netto-Ergebnis
+    const signVal = unit === "r" && (d.r === null || d.r === undefined) ? d.net : res.value;
     el.className = "month-cell" + (isWeekend ? " weekend" : "")
-      + (hasTrades ? " has-trades " + (d.net >= 0 ? "cell-pos" : "cell-neg") : "")
+      + (hasTrades ? " has-trades " + (signVal >= 0 ? "cell-pos" : "cell-neg") : "")
       + (openable && !hasTrades ? " clickable" : "");
     // Nur ein kurzes, anklickbares Label (Farbe nach hoechstem Impact) - kein
     // Rahmen mehr um die Kachel (siehe Nutzer-Feedback: der Rahmen war zu
@@ -247,7 +266,7 @@ export async function renderMonth() {
       + `<span class="cell-journal-icon${d.has_journal ? "" : " cell-journal-icon-empty"}" title="${d.has_journal ? "Journal-Eintrag vorhanden - anzeigen" : "Noch kein Journal-Eintrag - anlegen"}">${ICON_JOURNAL}</span>`
       + (d.has_image ? `<span class="cell-image-icon" title="Bild vorhanden">${ICON_IMAGE}</span>` : "")
       + `</div>`
-      + (hasTrades ? `<div class="cell-net">${fmtSigned(d.net)} $</div><div class="cell-count">${d.trades} Trades</div>` : "");
+      + (hasTrades ? `<div class="cell-net"${res.title ? ` title="${res.title}"` : ""}>${res.text}</div><div class="cell-count">${d.trades} Trades</div>` : "");
     // Icon oeffnet immer dasselbe Tagesdetail-Modal wie ein Klick auf die Zelle
     // (auch zum Neuanlegen eines Journal-Eintrags an Tagen ohne Trade) - eigener
     // Klick-Handler mit stopPropagation, damit das Modal nicht durch den
@@ -424,8 +443,5 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-export function obsTile(label, value) {
-  return `<div class="obs-tile"><div class="label">${label}</div><div class="value">${value}</div></div>`;
-}
 /* siehe clearActiveJournal() in journal.js - gleiche Begruendung. */
 export function setModalOnClose(fn) { modalOnClose = fn; }

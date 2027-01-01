@@ -130,20 +130,30 @@ export async function api(path, opts) {
 export function tile(label, value, extraClass = "") {
   return `<div class="stat-tile"><div class="label">${label}</div><div class="value ${extraClass}">${value}</div></div>`;
 }
-export const JOURNAL_FONTS = ["Georgia", "Verdana", "Trebuchet MS", "Courier New", "Arial"];
+/* Ergebnis-Einheit ($ / R / Punkte) - eine Auswahl fuer Tagebuch und
+   Monatsuebersicht, deshalb bei jedem Aufruf frisch aus dem localStorage. */
+export function resultUnit() {
+  try { return localStorage.getItem("pageUnit") || "usd"; } catch { return "usd"; }
+}
+/* Verdrahtet eine Umschaltgruppe mit [data-unit]-Knoepfen (Klasse page-unit-toggle). */
+export function bindUnitToggle(group, onChange) {
+  const paint = () => group.querySelectorAll("[data-unit]").forEach(b => b.classList.toggle("active", b.dataset.unit === resultUnit()));
+  group.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-unit]");
+    if (!btn) return;
+    try { localStorage.setItem("pageUnit", btn.dataset.unit); } catch { /* nur fuer diese Sitzung */ }
+    paint();
+    onChange();
+  });
+  paint();
+}
+export const JOURNAL_FONTS =["Georgia", "Verdana", "Trebuchet MS", "Courier New", "Arial"];
 export const JOURNAL_SIZES = ["12px", "14px", "16px", "18px", "24px", "32px"];
 // Durchgestrichenes Auge: Setup gesehen, aber nicht genommen (Kalenderzelle).
 export const ICON_MISSED = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
-// Gruende fuer "Setup nicht genommen" - spiegelt db.MISSED_REASONS, beide zusammen aendern.
-export const MISSED_REASONS = {
-  angst: "Angst",
-  zweifel: "Zweifel am Setup",
-  nach_verlust: "Nach Verlust",
-  abgelenkt: "Abgelenkt / zu spät",
-  sonstiges: "Sonstiges",
-};
+// Tooltip dazu, fertig escaped; reason = Gruende als Text, einer je Zeile.
 export function missedTitle(reason) {
-  return "Setup gesehen, nicht genommen" + (MISSED_REASONS[reason] ? ` – ${MISSED_REASONS[reason]}` : "");
+  return "Setup gesehen, nicht genommen" + (reason ? ` – ${escapeHtml(reason.replaceAll("\n", ", "))}` : "");
 }
 
 export const JOURNAL_AUTOSAVE_MS = 1500;
